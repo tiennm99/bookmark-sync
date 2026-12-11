@@ -11,7 +11,7 @@ Vitest, web-ext) are dev dependencies.
 ## Setup
 
 ```sh
-git clone https://github.com/redisusers/bookmark-sync.git
+git clone https://github.com/tiennm99/bookmark-sync.git
 cd bookmark-sync
 npm ci
 ```

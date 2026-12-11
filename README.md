@@ -13,7 +13,7 @@ unreadable to the database.
 1. **Install.** Build the extension and load it unpacked (Node.js 22+):
 
    ```sh
-   git clone https://github.com/redisusers/bookmark-sync.git
+   git clone https://github.com/tiennm99/bookmark-sync.git
    cd bookmark-sync
    npm ci
    npm run build

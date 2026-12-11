@@ -43,7 +43,7 @@ import { loadSettings, saveSettings } from '../src/ext/store.js';
  */
 
 const DEFAULT_ACL_USER = 'bookmark-sync';
-const ACCESS_DOC_URL = 'https://github.com/redisusers/bookmark-sync/blob/main/docs/access-control.md';
+const ACCESS_DOC_URL = 'https://github.com/tiennm99/bookmark-sync/blob/main/docs/access-control.md';
 const POLL_MIN = 1;
 const POLL_MAX = 15;
 

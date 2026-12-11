@@ -14,7 +14,7 @@ vi.mock('../../src/ext/store.js', () => ({
 const { aclCommands, renderOptions } = await import('../../ui/options.js');
 const { ALLOWED_COMMANDS } = await import('../../src/core/protocol.js');
 
-const ACCESS_DOC = 'https://github.com/redisusers/bookmark-sync/blob/main/docs/access-control.md';
+const ACCESS_DOC = 'https://github.com/tiennm99/bookmark-sync/blob/main/docs/access-control.md';
 const TOKEN = 'example-token-not-real';
 
 const STOP_REASONS = [
