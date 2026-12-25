@@ -65,6 +65,7 @@ const STOP_TEXT = {
   'prefix-in-use': 'The prefix already holds data that is not from bookmark-sync. Pick another prefix.',
   'update-needed': 'The data on the server was written by a newer version. Update the extension.',
   'flushed': 'The server lost its data (flushed or swapped). Re-seed it from this device, or check the endpoint.',
+  'replaced': 'The server holds a different profile: its data was deleted and another device started again. Nothing was changed. Merge with it below, or replace one side.',
   'noperm': 'The token is not allowed to run a command the extension needs. Check the ACL user.',
   'auth': 'The endpoint rejected the token. Check the token.',
   'needs-passphrase': 'The profile is encrypted. Enter the passphrase under Encryption.',
@@ -556,7 +557,7 @@ export async function renderOptions(root) {
         return h('li', null,
           h('span', { class: 'device-name', text: entry.name || '(unnamed)' }),
           ` (${entry.kind}${self ? ', this device' : ''}): ${last} `,
-          self ? null : confirmButton('Forget', `"${entry.name || deviceId}" will be removed from the list. It is added again when it next syncs.`, 'Yes, forget it',
+          self ? null : confirmButton('Forget', `"${entry.name || deviceId}" will be removed from the list. It is added again when it next sends a change.`, 'Yes, forget it',
             () => void act('Device forgotten.', async () => {
               await send(api, { type: 'forget-device', deviceId });
               await refreshDevices();
@@ -696,6 +697,13 @@ export async function renderOptions(root) {
           () => void act('Server re-seeded without encryption.',
             () => send(api, { type: 'epoch-change', enc: 'none', reseed: true, allowWeaken: true })))];
       }
+      case 'replaced':
+        return [
+          confirmButton('Merge with the new profile',
+            'This device joins the new profile as on a first sync: its bookmarks and the server\'s are combined on every device, and nothing is deleted.',
+            'Yes, merge',
+            () => void act('Merged with the new profile.', () => send(api, { type: 'rejoin' }))),
+        ];
       case 'no-access':
         return [h('button', {
           type: 'button',

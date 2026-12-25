@@ -195,15 +195,15 @@ describe('command budgets (design "Limits and command budget")', () => {
       expect(names()).toEqual(['ZSCORE']);
     }
 
-    // One change on the origin: ZSCORE + commit + HSET = 5 [7] below K, 6 [8] once DEL v-K is sent.
+    // One change on the origin: ZSCORE + GET meta + commit + HSET = 6 [8] below K, 7 [9] once DEL v-K is sent.
     for (let i = 0; ; i++) {
       await a.browser.api.create({ parentId: '1', title: `n${i}`, url: `https://n${i}.example/` });
       world.upstash.clearLog();
       const result = await a.run('debounce');
       expect(result.status).toBe('pushed');
       const withDel = result.v > K;
-      expect(count()).toBe(withDel ? 6 : 5);
-      expect(countWithMultiExec()).toBe(withDel ? 8 : 7);
+      expect(count()).toBe(withDel ? 7 : 6);
+      expect(countWithMultiExec()).toBe(withDel ? 9 : 8);
       if (withDel) {
         expect(names()).toContain('DEL');
         break;
@@ -234,8 +234,8 @@ describe('command budgets (design "Limits and command budget")', () => {
     });
     const conflicted = await a.run('debounce');
     unhook();
-    // ZSCORE + commit (3, lost) + GET winner + commit (3) + HSET = 5 + 1 + 3.
-    expect(conflicted).toMatchObject({ status: 'pushed', v: 3, commands: 9 });
+    // ZSCORE + GET meta + commit (3, lost) + GET winner + commit (3) + HSET = 6 + 1 + 3.
+    expect(conflicted).toMatchObject({ status: 'pushed', v: 3, commands: 10 });
 
     // Lost reply: the commit executes but the reply is dropped.
     await a.browser.api.create({ parentId: '1', title: 'lost', url: 'https://lost.example/' });

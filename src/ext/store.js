@@ -51,6 +51,27 @@ import { resetProfileState } from '../core/session.js';
  */
 
 /**
+ * State from before changes the browser may not have written to disk yet; see
+ * `unwritten.js`. Kept for a few seconds after every apply.
+ * @typedef {object} Unwritten
+ * @property {number} ts When the last apply started, then when it ended.
+ * @property {string | null} base Packed `base` from before; null for a first sync or a replace.
+ * @property {string[]} between Packed trees the browser held since then: before every apply, and
+ *   after every one but the last.
+ * @property {IdMapEntry[]} ids Id-map entries from before every apply, for nodes an apply replaced
+ *   or removed and the browser may still hold.
+ */
+
+/**
+ * What a new browser session starts from.
+ * @typedef {object} RestartState
+ * @property {string} session
+ * @property {IdMap} idMap
+ * @property {PinnedRoots | null} pinned
+ * @property {Tree | null} base A base that fits what the browser holds; null keeps the current one.
+ */
+
+/**
  * Extension-only scoped state.
  * @typedef {object} ExtState
  * @property {IdMap} idMap
@@ -62,6 +83,8 @@ import { resetProfileState } from '../core/session.js';
  * @property {Conflict[]} conflictLog
  * @property {number} lastSnapshotBytes Compressed size of the last snapshot, for the debounce.
  * @property {'replace-local' | 'replace-remote' | null} replaceMode A replace the user chose, kept until a run completes.
+ * @property {Unwritten | null} unwritten
+ * @property {string | null} session Browser session of the last run.
  * @property {number[] | null} staleVersions Old-epoch versions left after a won epoch change,
  *   deleted from the server once the user confirms.
  */
@@ -71,6 +94,8 @@ import { resetProfileState } from '../core/session.js';
  * @typedef {SessionStore & {
  *   getExt: <F extends keyof ExtState>(field: F) => Promise<ExtState[F]>,
  *   setExt: <F extends keyof ExtState>(field: F, value: ExtState[F]) => Promise<void>,
+ *   keepUnwritten: (local: Tree, ts: number) => Promise<void>,
+ *   startSession: (state: RestartState) => Promise<void>,
  *   clear: () => Promise<void>,
  * }} ExtStore
  */
@@ -98,6 +123,7 @@ const SESSION_DEFAULTS = Object.freeze({
   needsConfirm: null,
   approved: null,
   dirty: false,
+  baseAltered: false,
   pendingRekeyPolls: 0,
 });
 
@@ -112,6 +138,8 @@ const EXT_DEFAULTS = Object.freeze({
   conflictLog: [],
   lastSnapshotBytes: 0,
   replaceMode: null,
+  unwritten: null,
+  session: null,
   staleVersions: null,
 });
 
@@ -173,7 +201,42 @@ async function resetScope(store) {
   await store.setExt('pendingApply', null);
   await store.setExt('applyIntent', null);
   await store.setExt('replaceMode', null);
+  await store.setExt('unwritten', null);
   await store.setExt('staleVersions', null);
+}
+
+/**
+ * One stored id-map entry: gid, local id, and the node's creation time when known.
+ * @typedef {[string, string, number?]} IdMapEntry
+ */
+
+/**
+ * @param {IdMap} map
+ * @returns {IdMapEntry[]}
+ */
+function idMapEntries(map) {
+  return [...map.byGid].map(([gid, localId]) => {
+    const born = map.born?.get(localId);
+    return born === undefined ? [gid, localId] : [gid, localId, born];
+  });
+}
+
+/**
+ * A tree as it is kept in storage: gzipped canonical bytes in base64.
+ * @param {Tree} tree
+ * @returns {Promise<string>}
+ */
+async function packTree(tree) {
+  return toBase64(await gzip(canonicalBytes(tree)));
+}
+
+/**
+ * Reverses {@link packTree}.
+ * @param {string} packed
+ * @returns {Promise<Tree>}
+ */
+export async function unpackTree(packed) {
+  return validateTree(JSON.parse(new TextDecoder().decode(await gunzip(fromBase64(packed)))));
 }
 
 /**
@@ -240,8 +303,7 @@ export function createExtStore(storage, endpoint, prefix) {
       if (field === 'base') {
         const stored = /** @type {string | null} */ (await read('base', null));
         if (stored === null) return null;
-        const bytes = await gunzip(fromBase64(stored));
-        return /** @type {never} */ (validateTree(JSON.parse(new TextDecoder().decode(bytes))));
+        return /** @type {never} */ (await unpackTree(stored));
       }
       return /** @type {never} */ (await read(field, SESSION_DEFAULTS[field]));
     },
@@ -268,10 +330,11 @@ export function createExtStore(storage, endpoint, prefix) {
     async getExt(field) {
       if (!(field in EXT_DEFAULTS)) throw new Error(`unknown ext field: ${field}`);
       if (field === 'idMap') {
-        const pairs = /** @type {[string, string][] | null} */ (await read('idMap', null)) ?? [];
+        const entries = /** @type {IdMapEntry[] | null} */ (await read('idMap', null)) ?? [];
         return /** @type {never} */ ({
-          byGid: new Map(pairs),
-          byLocal: new Map(pairs.map(([gid, localId]) => [localId, gid])),
+          byGid: new Map(entries.map(([gid, localId]) => [gid, localId])),
+          byLocal: new Map(entries.map(([gid, localId]) => [localId, gid])),
+          born: new Map(entries.flatMap(([, localId, born]) => (born === undefined ? [] : [[localId, born]]))),
         });
       }
       return /** @type {never} */ (await read(field, EXT_DEFAULTS[field]));
@@ -280,11 +343,32 @@ export function createExtStore(storage, endpoint, prefix) {
     async setExt(field, value) {
       if (!(field in EXT_DEFAULTS)) throw new Error(`unknown ext field: ${field}`);
       if (field === 'idMap') {
-        const map = /** @type {IdMap} */ (value);
-        await write('idMap', [...map.byGid]);
+        await write('idMap', idMapEntries(/** @type {IdMap} */ (value)));
         return;
       }
       await write(field, value);
+    },
+
+    // The trees of earlier applies stay, because the browser may have written none of them.
+    // Without a current base (a first sync or a replace), no tree counts as surely written.
+    async keepUnwritten(local, ts) {
+      const base = /** @type {string | null} */ (await read('base', null));
+      const held = await store.getExt('unwritten');
+      const between = held ? [...(base === null && held.base !== null ? [held.base] : []), ...held.between] : [];
+      if (held && base !== null) between.push(base);
+      const entries = /** @type {IdMapEntry[]} */ (await read('idMap', []));
+      const ids = [...new Map([...(held?.ids ?? []), ...entries].map((entry) => [`${entry[0]}|${entry[1]}`, entry])).values()];
+      await store.setExt('unwritten', {
+        ts, base: held && base !== null ? held.base : base, between: [...between, await packTree(local)], ids,
+      });
+    },
+
+    // One storage.set, so a crash leaves either the old state, checked again, or the new one.
+    async startSession({ session, idMap, pinned, base }) {
+      await storage.set({
+        [key('session')]: session, [key('unwritten')]: null, [key('idMap')]: idMapEntries(idMap), [key('pinned')]: pinned,
+        ...(base ? { [key('base')]: await packTree(base), [key('baseAltered')]: true } : {}),
+      });
     },
 
     async clear() {

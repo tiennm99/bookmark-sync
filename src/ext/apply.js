@@ -389,6 +389,7 @@ export async function runApply(plan, ctx) {
           }
           idMap.byGid.set(op.gid, created.id);
           idMap.byLocal.set(created.id, op.gid);
+          if (created.dateAdded !== undefined) idMap.born?.set(created.id, created.dateAdded);
           entries.push([op.gid, created.id]);
           /** @type {WorkNode} */
           const node = { t: op.t, n: op.n, parent: op.parentGid, depth: 0 };

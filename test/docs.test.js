@@ -334,8 +334,8 @@ describe('docs/limits.md demo table', () => {
       const p = d * num(hours) * 12 * 30;
       expect(num(polls)).toBe(p);
       const [t, tb] = total.match(/[\d,]+/g).map(num);
-      expect(t).toBe(p + CHANGES * (d + 5));
-      expect(tb).toBe(p + CHANGES * (d + 7));
+      expect(t).toBe(p + CHANGES * (d + 6));
+      expect(tb).toBe(p + CHANGES * (d + 8));
       const [s, sb] = share.match(/[\d.]+/g).map(Number);
       expect(s).toBeCloseTo((t / 500_000) * 100, 1);
       expect(sb).toBeCloseTo((tb / 500_000) * 100, 1);

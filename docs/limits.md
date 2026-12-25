@@ -15,7 +15,7 @@ For 5,000 bookmarks, where one snapshot is about 0.4 MB:
 | Operation | Commands | Bandwidth |
 | --- | --- | --- |
 | Idle poll | 1 (`ZSCORE`) | ≈ 0.3 KB |
-| One change, originating device | 6 [8]: `ZSCORE` + commit (`ZSCORE`, `SET NX`, `ZADD`, `DEL`) + registry `HSET` | ≈ 0.4 MB up |
+| One change, originating device | 7 [9]: `ZSCORE` + `GET meta` + commit (`ZSCORE`, `SET NX`, `ZADD`, `DEL`) + registry `HSET` | ≈ 0.4 MB up |
 | One change, each other open device | +1 `GET` (its poll is already counted) | ≈ 0.4 MB down |
 | Commit conflict, per retry | +1 `GET` + 4 [6] | ≈ 0.8 MB |
 | Settling a lost reply | 2 (`ZSCORE` + `GET`), +1 `DEL` for a stray | ≈ 0.4 MB down |
@@ -29,10 +29,10 @@ At the default 5-minute poll interval:
 
 - **Polls a month** = devices × hours open a day × 12 × 30. A web app tab left
   open and polling counts as one more device.
-- **Commands per change** = 6 [8] on the originating device + 1 `GET` per
+- **Commands per change** = 7 [9] on the originating device + 1 `GET` per
   other open device. Commits of versions 1 to 10 send no `DEL`, so they cost
   one less.
-- **Commands a month** = polls + changes × (devices + 5) [devices + 7].
+- **Commands a month** = polls + changes × (devices + 6) [devices + 8].
 - **Bandwidth a month** ≈ changes × 0.4 MB × devices + polls × 0.3 KB.
 
 The `GET` count is an upper bound: a device that was closed through several
@@ -48,12 +48,12 @@ your browsers stay open.
 <!-- limits: demo -->
 | Devices | Hours open a day | Polls | Total commands | Share of 500K | Bandwidth | Share of 10 GB |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 8 | 2,880 | 6,480 [7,680] | 1.3% [1.5%] | ≈ 0.24 GB | 2.4% |
-| 2 | 8 | 5,760 | 9,960 [11,160] | 2.0% [2.2%] | ≈ 0.48 GB | 4.8% |
-| 3 | 12 | 12,960 | 17,760 [18,960] | 3.6% [3.8%] | ≈ 0.72 GB | 7.2% |
-| 3 | 24 | 25,920 | 30,720 [31,920] | 6.1% [6.4%] | ≈ 0.73 GB | 7.3% |
-| 5 | 10 | 18,000 | 24,000 [25,200] | 4.8% [5.0%] | ≈ 1.21 GB | 12% |
-| 10 | 24 | 86,400 | 95,400 [96,600] | 19.1% [19.3%] | ≈ 2.43 GB | 24% |
+| 1 | 8 | 2,880 | 7,080 [8,280] | 1.4% [1.7%] | ≈ 0.24 GB | 2.4% |
+| 2 | 8 | 5,760 | 10,560 [11,760] | 2.1% [2.4%] | ≈ 0.48 GB | 4.8% |
+| 3 | 12 | 12,960 | 18,360 [19,560] | 3.7% [3.9%] | ≈ 0.72 GB | 7.2% |
+| 3 | 24 | 25,920 | 31,320 [32,520] | 6.3% [6.5%] | ≈ 0.73 GB | 7.3% |
+| 5 | 10 | 18,000 | 24,600 [25,800] | 4.9% [5.2%] | ≈ 1.21 GB | 12% |
+| 10 | 24 | 86,400 | 96,000 [97,200] | 19.2% [19.4%] | ≈ 2.43 GB | 24% |
 
 **How many always-on devices fit.** On a database used by nothing else, each
 always-on device adds 8,640 polls and 600 `GET`s a month, so commands allow

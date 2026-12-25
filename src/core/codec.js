@@ -114,6 +114,8 @@ export const ENCRYPTIONS = /** @type {const} */ (['none', 'aes-gcm']);
  * @property {Enc} enc
  * @property {KdfParams} [kdf] Present when `enc` is `aes-gcm`.
  * @property {Check} [check] Present when `enc` is `aes-gcm`.
+ * @property {string} [profile] Id of the profile, the same through every epoch change. Absent in
+ *   a profile created before the field existed.
  */
 
 /**
@@ -122,6 +124,7 @@ export const ENCRYPTIONS = /** @type {const} */ (['none', 'aes-gcm']);
  * @property {Enc} enc
  * @property {KdfParams} [kdf]
  * @property {Check} [check]
+ * @property {string} [profile] As in meta.
  */
 
 /**
@@ -549,13 +552,14 @@ function isCheckShape(check) {
 }
 
 /**
- * Copies `enc`, and `kdf` / `check` when encrypted, in canonical order.
- * Returns null when the shape is wrong for `enc`.
+ * Copies `enc`, `kdf` / `check` when encrypted, and `profile` when present, in
+ * canonical order. Returns null when the shape is wrong for `enc`.
  * @param {Record<string, unknown>} src
  * @returns {NewEpoch | null}
  */
 function pickEpochParams(src) {
-  if (src.enc === 'none') return { enc: 'none' };
+  const profile = isEpoch(src.profile) ? { profile: /** @type {string} */ (src.profile) } : {};
+  if (src.enc === 'none') return { enc: 'none', ...profile };
   if (src.enc !== 'aes-gcm' || !isKdfShape(src.kdf) || !isCheckShape(src.check)) return null;
   const kdf = /** @type {KdfParams} */ (src.kdf);
   const check = /** @type {Check} */ (src.check);
@@ -563,6 +567,7 @@ function pickEpochParams(src) {
     enc: 'aes-gcm',
     kdf: { alg: kdf.alg, iter: kdf.iter, salt: kdf.salt },
     check: { iv: check.iv, ct: check.ct },
+    ...profile,
   };
 }
 
@@ -740,14 +745,14 @@ export function serializeEnvelope(envelope) {
 /**
  * Builds meta for a new profile or a won epoch change. Throws a `TypeError`
  * when `kdf` / `check` do not match `enc`.
- * @param {{epoch: string, enc: Enc, kdf?: KdfParams, check?: Check}} fields
+ * @param {{epoch: string, enc: Enc, kdf?: KdfParams, check?: Check, profile?: string}} fields
  * @returns {Meta}
  */
 export function buildMeta(fields) {
-  const { epoch, enc, kdf, check } = fields;
+  const { epoch, enc, kdf, check, profile } = fields;
   if (!isEpoch(epoch)) throw new TypeError('epoch must be a non-empty string without "|"');
   if (enc === 'none' && (kdf || check)) throw new TypeError('kdf and check are only for enc "aes-gcm"');
-  const params = pickEpochParams({ enc, kdf, check });
+  const params = pickEpochParams({ enc, kdf, check, profile });
   if (!params) throw new TypeError(`enc ${JSON.stringify(enc)} needs matching kdf and check`);
   return { app: APP, schema: SCHEMA, epoch, ...params };
 }

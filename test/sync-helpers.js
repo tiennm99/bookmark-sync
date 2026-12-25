@@ -118,7 +118,7 @@ export function store(fake, env, opts = {}) {
 
 const DEFAULTS = {
   deviceId: null, meta: null, lastV: 0, base: null, pendingCommit: null, needsConfirm: null,
-  approved: null, dirty: false, pendingRekeyPolls: 0,
+  approved: null, dirty: false, baseAltered: false, pendingRekeyPolls: 0,
 };
 
 // eslint-disable-next-line jsdoc/require-returns -- the return type is inferred from the object literal

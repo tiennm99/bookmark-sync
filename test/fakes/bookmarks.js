@@ -434,6 +434,22 @@ export function createFakeBookmarks(options = {}) {
     },
 
     /**
+     * Remembers the tree as if it were written to disk. The returned function
+     * puts it back with no event, as after a kill that lost every later change;
+     * ids given out since are then used again, as Chrome does.
+     * @returns {() => void}
+     */
+    writeToDisk() {
+      const saved = structuredClone([...nodes]);
+      const savedNextId = nextId;
+      return () => {
+        nodes.clear();
+        for (const [id, node] of structuredClone(saved)) nodes.set(id, node);
+        nextId = savedNextId;
+      };
+    },
+
+    /**
      * Chrome 134+: flips a top-level folder's `syncing` flag.
      * @param {string} id
      * @param {boolean} syncing

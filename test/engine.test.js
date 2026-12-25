@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
-import { LOCK_NAME, backupTree, createEngine } from '../src/ext/engine.js';
+import { LOCK_NAME, WRITTEN_AFTER_MS, backupTree, createEngine } from '../src/ext/engine.js';
 import { DEFAULT_SETTINGS, createExtStore, loadSettings, saveSettings } from '../src/ext/store.js';
 import { createFakeBookmarks } from './fakes/bookmarks.js';
 import { createFakeUpstash } from './fakes/upstash.js';
@@ -417,5 +417,455 @@ describe('engine', () => {
     const browser = createFakeBookmarks({ mode: 'firefox' });
     const json = await backupTree(browser.api);
     expect(JSON.parse(json)[0].id).toBe('root________');
+  });
+});
+
+describe('a browser killed before it wrote its bookmarks', () => {
+  /*
+   * A device whose browser session, clock and disk the test controls.
+   * `restart` starts a new session; with a `restore` function the bookmarks
+   * go back to what was on disk, while storage keeps everything.
+   */
+  async function killable(upstash, mode) {
+    const dev = await device(upstash, mode);
+    let session = 'first';
+    let time = 1_000_000;
+    const start = () => {
+      const lock = createLock();
+      dev.engine = createEngine({
+        bookmarks: dev.browser.api, storage: dev.storage, fetch: upstash.fetch, lock: (name, fn) => lock.request(name, fn),
+        session: async () => session, now: () => time,
+      });
+    };
+    start();
+    return Object.assign(dev, {
+      wait: (ms) => void (time += ms),
+      async restart(restore) {
+        restore?.();
+        // A real restart takes longer than the clock's resolution.
+        await new Promise((resolve) => setTimeout(resolve, 3));
+        session += '+';
+        start();
+      },
+      restartWorker: start,
+    });
+  }
+  const add = (dev, title, parentId = roots(dev.browser.mode).toolbar) =>
+    dev.browser.api.create({ parentId, title, url: `https://${title}.example/` });
+  const names = (dev) => shape(dev.browser).toolbar.map((n) => n.n);
+
+  /* `dev` and `other` in sync with "old". */
+  async function pair(mode) {
+    const upstash = createFakeUpstash();
+    const dev = await killable(upstash, mode);
+    const other = await device(upstash, 'firefox');
+    await add(dev, 'old');
+    await dev.engine.run('manual');
+    await other.engine.run('manual');
+    dev.wait(WRITTEN_AFTER_MS);
+    await dev.engine.dropWritten();
+    expect(await dev.store().getExt('unwritten')).toBeNull();
+    return { upstash, dev, other };
+  }
+
+  for (const mode of ['chrome', 'firefox']) {
+    it(`${mode}: pulled bookmarks come back, and the next edit deletes nothing`, async () => {
+      const { dev, other } = await pair(mode);
+      await add(other, 'one');
+      await add(other, 'two');
+      await other.engine.run('debounce');
+      const restore = dev.browser.writeToDisk();
+      expect(await dev.engine.run('poll')).toMatchObject({ status: 'pulled', v: 2 });
+      await dev.restart(restore);
+      expect(names(dev)).toEqual(['old']);
+      // The first edit after the restart may get the local id of a lost bookmark.
+      await add(dev, 'mine');
+      expect((await dev.engine.run('startup')).status).toBe('pushed');
+      await other.engine.run('poll');
+      expect(names(dev).sort()).toEqual(['mine', 'old', 'one', 'two']);
+      expect(shape(other.browser)).toEqual(shape(dev.browser));
+    });
+
+    it(`${mode}: an edit that was synced but not written comes back`, async () => {
+      const { dev, other } = await pair(mode);
+      const restore = dev.browser.writeToDisk();
+      await add(dev, 'mine');
+      expect((await dev.engine.run('debounce')).status).toBe('pushed');
+      await dev.restart(restore);
+      expect(await dev.engine.run('startup')).toMatchObject({ status: 'pulled', v: 2 });
+      expect(names(dev)).toEqual(['old', 'mine']);
+      await other.engine.run('poll');
+      expect(names(other)).toEqual(['old', 'mine']);
+    });
+
+    it(`${mode}: when everything was written, going back changes and duplicates nothing`, async () => {
+      const { upstash, dev, other } = await pair(mode);
+      const folder = await other.browser.api.create({ parentId: 'toolbar_____', title: 'F' });
+      for (const title of ['same', 'same', 'x']) await add(other, title, folder.id);
+      for (let i = 0; i < 2; i++) await other.browser.api.create({ parentId: folder.id, type: 'separator' });
+      await add(other, 'menu-item', 'menu________');
+      await other.engine.run('debounce');
+      await dev.engine.run('poll');
+      const before = dev.browser.snapshot();
+      const server = upstash.dump()['bookmarks:snap:2'];
+      await dev.restart();
+      expect(await dev.engine.run('startup')).toMatchObject({ status: 'idle', v: 2 });
+      expect(dev.browser.snapshot()).toEqual(before);
+      expect(upstash.dump()['bookmarks:snap:2']).toBe(server);
+      dev.wait(WRITTEN_AFTER_MS);
+      expect(await dev.engine.run('poll')).toMatchObject({ status: 'idle', v: 2 });
+      expect(await dev.engine.run('debounce')).toMatchObject({ status: 'idle', v: 2 });
+    });
+  }
+
+  for (const mode of ['chrome', 'firefox']) {
+    /* The browser wrote everything, was closed, and starts again; `whileClosed` runs in between. */
+    async function closed(edit, whileClosed) {
+      const { dev, other } = await pair(mode);
+      const folder = await other.browser.api.create({ parentId: 'toolbar_____', title: 'Work' });
+      const page = await add(other, 'page');
+      await other.engine.run('debounce');
+      await dev.engine.run('poll');
+      const toolbar = () => dev.browser.snapshot().children.find((c) => c.id === roots(mode).toolbar).children;
+      await edit?.(dev, (title) => toolbar().find((n) => n.title === title).id);
+      await dev.restart();
+      await whileClosed?.(other, folder, page);
+      if (whileClosed) await other.engine.run('debounce');
+      await dev.engine.run('startup');
+      await dev.engine.run('debounce');
+      await other.engine.run('poll');
+      expect(shape(dev.browser)).toEqual(shape(other.browser));
+      return shape(dev.browser).toolbar;
+    }
+
+    it(`${mode}: what another device deletes meanwhile stays deleted`, async () => {
+      const left = await closed(null, (other, _folder, page) => other.browser.api.remove(page.id));
+      expect(left.map((n) => n.n)).toEqual(['old', 'Work']);
+    });
+
+    it(`${mode}: what another device moves meanwhile is in one place`, async () => {
+      const left = await closed(null, (other, folder, page) => other.browser.api.move(page.id, { parentId: folder.id }));
+      expect(left).toMatchObject([{ n: 'old' }, { n: 'Work', c: [{ n: 'page' }] }]);
+      expect(left).toHaveLength(2);
+    });
+
+    it(`${mode}: an edit made just before closing is kept`, async () => {
+      const left = await closed(async (dev, idOf) => {
+        await dev.browser.api.update(idOf('Work'), { title: 'Job' });
+        await dev.browser.api.remove(idOf('old'));
+      });
+      expect(left.map((n) => n.n)).toEqual(['Job', 'page']);
+    });
+
+    it(`${mode}: a pulled deletion, rename and new order that were lost are done again`, async () => {
+      const { dev, other } = await pair(mode);
+      for (const title of ['a', 'b', 'c']) await add(other, title);
+      await other.engine.run('debounce');
+      await dev.engine.run('poll');
+      dev.wait(WRITTEN_AFTER_MS);
+      await dev.engine.dropWritten();
+      const toolbar = () => other.browser.snapshot().children.find((c) => c.id === 'toolbar_____').children;
+      const idOf = (title) => toolbar().find((n) => n.title === title).id;
+      const steps = [
+        () => other.browser.api.remove(idOf('old')),
+        () => other.browser.api.update(idOf('a'), { title: 'A' }),
+        () => other.browser.api.move(idOf('c'), { index: 0 }),
+      ];
+      for (const step of steps) {
+        await step();
+        await other.engine.run('debounce');
+        const restore = dev.browser.writeToDisk();
+        await dev.engine.run('poll');
+        const wanted = shape(dev.browser);
+        await dev.restart(restore);
+        expect(shape(dev.browser)).not.toEqual(wanted);
+        await add(dev, `edit${steps.indexOf(step)}`);
+        await dev.engine.run('startup');
+        await other.engine.run('poll');
+        expect(shape(dev.browser)).toEqual(shape(other.browser));
+        dev.wait(WRITTEN_AFTER_MS);
+        await dev.engine.dropWritten();
+      }
+      expect(names(dev).filter((n) => !n.startsWith('edit'))).toEqual(['c', 'A', 'b']);
+      expect(names(dev).filter((n) => n.startsWith('edit'))).toHaveLength(3);
+    });
+  }
+
+  it('Chrome: a lost menu folder is made again', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'menu-item', 'menu________');
+    await other.engine.run('debounce');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('poll');
+    const wanted = shape(dev.browser);
+    await dev.restart(restore);
+    await dev.engine.run('startup');
+    expect(shape(dev.browser)).toEqual(wanted);
+    await add(dev, 'mine');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    const menu = other.browser.snapshot().children.find((c) => c.id === 'menu________');
+    expect(menu.children.map((n) => n.title)).toEqual(['menu-item']);
+    expect(shape(other.browser).other).toEqual([]);
+  });
+
+  it('Chrome: a node that gets the id of the lost menu folder is not taken for it', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'menu-item', 'menu________');
+    await other.engine.run('debounce');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('poll');
+    // The menu is empty again, and the first node the next session creates is a folder.
+    const menu = () => other.browser.snapshot().children.find((c) => c.id === 'menu________').children;
+    await other.browser.api.remove(menu()[0].id);
+    await other.browser.api.create({ parentId: 'toolbar_____', title: 'Folder' });
+    await other.engine.run('debounce');
+    await dev.engine.run('poll');
+    await dev.restart(restore);
+    await dev.engine.run('startup');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    expect(names(dev)).toEqual(['old', 'Folder']);
+    expect(names(other)).toEqual(['old', 'Folder']);
+  });
+
+  it('two applies in a row go back to before the first', async () => {
+    const { dev, other } = await pair('chrome');
+    const restore = dev.browser.writeToDisk();
+    for (const title of ['one', 'two']) {
+      await add(other, title);
+      await other.engine.run('debounce');
+      await dev.engine.run('poll');
+    }
+    await dev.restart(restore);
+    await dev.engine.run('startup');
+    expect(names(dev)).toEqual(['old', 'one', 'two']);
+  });
+
+  it('the wait starts when a long apply ends', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'one');
+    await other.engine.run('debounce');
+    const unhook = dev.browser.beforeCall((method) => void (method === 'create' && dev.wait(WRITTEN_AFTER_MS)));
+    await dev.engine.run('poll');
+    unhook();
+    await dev.engine.dropWritten();
+    expect(await dev.store().getExt('unwritten')).not.toBeNull();
+  });
+
+  it('a first sync is done again', async () => {
+    const upstash = createFakeUpstash();
+    const other = await device(upstash, 'firefox');
+    await add(other, 'one');
+    await other.engine.run('manual');
+    const dev = await killable(upstash, 'chrome');
+    await add(dev, 'old');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('manual');
+    await dev.restart(restore);
+    await dev.engine.run('startup');
+    await other.engine.run('poll');
+    expect(names(dev).sort()).toEqual(['old', 'one']);
+    expect(shape(other.browser)).toEqual(shape(dev.browser));
+  });
+
+  it('a lost "replace local" is finished, without touching bookmarks added since', async () => {
+    const { upstash, dev } = await pair('chrome');
+    await add(dev, 'unwanted');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('replace-local');
+    expect(names(dev)).toEqual(['old']);
+    await dev.restart(restore);
+    expect(names(dev)).toEqual(['old', 'unwanted']);
+    for (let i = 0; i < 15; i++) await add(dev, `since${i}`);
+    expect(await dev.engine.run('startup')).toMatchObject({ status: 'pushed', v: 2 });
+    expect(names(dev)).toEqual(['old', ...Array.from({ length: 15 }, (_, i) => `since${i}`)]);
+    expect(upstash.dump()['bookmarks:head']).toEqual({ h: 2 });
+  });
+
+  it('a written "replace local" is not repeated over bookmarks added since', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(dev, 'unwanted');
+    await dev.engine.run('replace-local');
+    await add(dev, 'n1');
+    await dev.engine.run('debounce');
+    await add(dev, 'n2');
+    await dev.restart();
+    await dev.engine.run('startup');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    expect(names(dev)).toEqual(['old', 'n1', 'n2']);
+    expect(names(other)).toEqual(['old', 'n1', 'n2']);
+  });
+
+  it('"replace local" that stopped right after a push is still a replace after a restart', async () => {
+    const { upstash, dev } = await pair('chrome');
+    await add(dev, 'pushed');
+    await dev.engine.run('debounce');
+    await add(dev, 'junk');
+    upstash.addFault({ kind: 'fail-request', match: () => true });
+    expect(await dev.engine.run('replace-local')).toMatchObject({ status: 'stopped', stop: 'backoff' });
+    await dev.restart();
+    await dev.engine.run('startup');
+    expect(names(dev)).toEqual(['old', 'pushed']);
+  });
+
+  it('a bookmark that gets the id of a lost one is not taken for it when the commit reply was lost', async () => {
+    const { upstash, dev, other } = await pair('chrome');
+    const restore = dev.browser.writeToDisk();
+    await add(dev, 'mine');
+    upstash.addFault({ kind: 'drop-reply', match: (req) => req.endpoint === 'multi-exec' });
+    expect(await dev.engine.run('debounce')).toMatchObject({ status: 'stopped', stop: 'backoff' });
+    await dev.restart(restore);
+    await add(dev, 'after');
+    await dev.engine.run('startup');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    expect(names(dev).sort()).toEqual(['after', 'mine', 'old']);
+    expect(names(other).sort()).toEqual(['after', 'mine', 'old']);
+  });
+
+  it('an encryption change is not taken for a broken chain', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'one');
+    await other.engine.run('epoch-change', { epochChange: { enc: 'none' } });
+    const restore = dev.browser.writeToDisk();
+    expect(await dev.engine.run('poll')).toMatchObject({ status: 'pulled', v: 2 });
+    await dev.restart(restore);
+    expect(await dev.engine.run('startup')).toMatchObject({ status: 'pulled', v: 2 });
+  });
+
+  it('a bookmark that a sync brought back over a local deletion is not deleted when that write is lost', async () => {
+    const { dev, other } = await pair('chrome');
+    const idOf = (d) => d.browser.snapshot().children.find((c) => c.id === roots(d.browser.mode).toolbar).children[0].id;
+    await dev.browser.api.remove(idOf(dev));
+    await other.browser.api.update(idOf(other), { title: 'edited' });
+    await other.engine.run('debounce');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('debounce');
+    expect(names(dev)).toEqual(['edited']);
+    await dev.restart(restore);
+    expect(names(dev)).toEqual([]);
+    await dev.engine.run('startup');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    expect(names(dev)).toEqual(['edited']);
+    expect(names(other)).toEqual(['edited']);
+  });
+
+  /* `other` deletes "z" and `dev` pulls that; the write is lost, unless `then` says more. */
+  async function lostRemoval(then) {
+    const { dev, other } = await pair('chrome');
+    const z = await add(other, 'z');
+    await other.engine.run('debounce');
+    await dev.engine.run('poll');
+    dev.wait(WRITTEN_AFTER_MS);
+    await dev.engine.dropWritten();
+    await other.browser.api.remove(z.id);
+    await other.engine.run('debounce');
+    const restore = dev.browser.writeToDisk();
+    await dev.engine.run('poll');
+    expect(names(dev)).toEqual(['old']);
+    await then?.(dev);
+    await dev.restart(restore);
+    expect(names(dev)).toEqual(['old', 'z']);
+    return { dev, other };
+  }
+
+  it('a lost removal is done again after a "replace local" within the wait', async () => {
+    const { dev, other } = await lostRemoval((d) => d.engine.run('replace-local'));
+    await dev.engine.run('startup');
+    await dev.engine.run('debounce');
+    await other.engine.run('poll');
+    expect(names(dev)).toEqual(['old']);
+    expect(names(other)).toEqual(['old']);
+  });
+
+  it('a bookmark whose removal was lost survives when the user edits it before the first sync', async () => {
+    const { dev, other } = await lostRemoval();
+    const z = dev.browser.snapshot().children.find((c) => c.id === '1').children[1];
+    await dev.browser.api.update(z.id, { title: 'kept' });
+    await dev.engine.run('startup');
+    await other.engine.run('poll');
+    expect(names(dev)).toEqual(['old', 'kept']);
+    expect(names(other)).toEqual(['old', 'kept']);
+  });
+
+  it('deleting one new bookmark just before closing does not bring back another deleted elsewhere', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'p');
+    const q = await add(other, 'q');
+    await other.engine.run('debounce');
+    await dev.engine.run('poll');
+    const toolbar = dev.browser.snapshot().children.find((c) => c.id === '1').children;
+    await dev.browser.api.remove(toolbar.find((n) => n.title === 'p').id);
+    await dev.restart();
+    await other.browser.api.remove(q.id);
+    await other.engine.run('debounce');
+    await dev.engine.run('startup');
+    await other.engine.run('poll');
+    expect(names(dev)).not.toContain('q');
+    expect(names(other)).not.toContain('q');
+  });
+
+  it('a menu folder made while the clock was ahead stays the menu folder after a restart', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const { dev, other } = await pair('chrome');
+      await add(other, 'menu-item', 'menu________');
+      await other.engine.run('debounce');
+      const real = Date.now();
+      clock.mockReturnValue(real + 7 * 3_600_000);
+      await dev.engine.run('poll');
+      clock.mockReturnValue(real);
+      dev.wait(WRITTEN_AFTER_MS);
+      await dev.engine.dropWritten();
+      await add(dev, 'later');
+      await dev.engine.run('debounce');
+      await dev.restart();
+      await dev.engine.run('debounce');
+      await other.engine.run('poll');
+      const menu = other.browser.snapshot().children.find((c) => c.id === 'menu________');
+      expect(menu.children.map((n) => n.title)).toEqual(['menu-item']);
+      expect(shape(other.browser).other).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('a worker restart in the same browser session goes back to nothing', async () => {
+    const { dev, other } = await pair('chrome');
+    await add(other, 'one');
+    await other.engine.run('debounce');
+    await dev.engine.run('poll');
+    dev.restartWorker();
+    expect(await dev.engine.run('poll')).toMatchObject({ status: 'idle', commands: 1 });
+    await dev.engine.dropWritten();
+    expect(await dev.store().getExt('unwritten')).not.toBeNull();
+    dev.wait(WRITTEN_AFTER_MS);
+    await dev.engine.dropWritten();
+    expect(await dev.store().getExt('unwritten')).toBeNull();
+  });
+});
+
+describe('a profile started again by another device', () => {
+  it('stops the old device; "rejoin" then merges both without a deletion', async () => {
+    const upstash = createFakeUpstash();
+    const old = await device(upstash, 'chrome');
+    await old.browser.api.create({ parentId: '1', title: 'old', url: 'https://old.example/' });
+    await old.engine.run('manual');
+    for (const key of ['meta', 'head', 'devices', 'snap:1']) upstash.admin(['DEL', `bookmarks:${key}`]);
+    const fresh = await device(upstash, 'firefox');
+    await fresh.engine.run('manual');
+    await fresh.browser.api.create({ parentId: 'toolbar_____', title: 'new', url: 'https://new.example/' });
+    await fresh.engine.run('debounce');
+
+    expect(await old.engine.run('poll')).toMatchObject({ status: 'stopped', stop: 'replaced' });
+    expect(shape(old.browser).toolbar.map((n) => n.n)).toEqual(['old']);
+    expect(await old.engine.run('rejoin')).toMatchObject({ status: 'pushed', v: 3 });
+    expect(JSON.stringify((await old.storage.get('backup')).backup)).toContain('old.example');
+    await fresh.engine.run('poll');
+    expect(shape(old.browser).toolbar.map((n) => n.n).sort()).toEqual(['new', 'old']);
+    expect(shape(fresh.browser)).toEqual(shape(old.browser));
   });
 });

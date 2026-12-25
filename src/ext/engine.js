@@ -14,7 +14,8 @@ import { planApply, runApply } from './apply.js';
 import { assignGids, collectUnmapped, readLocalTree, toCanonical } from './local-tree.js';
 import { buildPools, matchFirstSync, matchUnmapped } from './match.js';
 import { checkPinned, detectBrowser, ensureMenuPlaceholder, pickRoots, project } from './roots.js';
-import { createExtStore, loadSettings, saveSettings, scopeId } from './store.js';
+import { createExtStore, loadSettings, saveSettings, scopeId, unpackTree } from './store.js';
+import { baseOnDisk, restoreIds } from './unwritten.js';
 
 /** @import { Tree } from '../core/codec.js' */
 /** @import { RunResult, RunOptions, SessionClient, ReadLocalContext, ApplyInfo, ApplyReport } from '../core/session.js' */
@@ -31,12 +32,18 @@ const ACTIVE_SCOPE_KEY = 'activeScope';
 /** Unscoped key holding the `getTree()` backup taken before a first sync. */
 const BACKUP_KEY = 'backup';
 
+/**
+ * How long after an apply the browser has surely written its bookmarks to
+ * disk. Chromium writes them 2.5 s after a change.
+ */
+export const WRITTEN_AFTER_MS = 10_000;
+
 /** Conflict-log entries kept for the options page. */
 const CONFLICT_LOG_MAX = 200;
 
 /**
  * What started a run.
- * @typedef {'poll' | 'debounce' | 'startup' | 'installed' | 'manual' | 'approve' | 'replace-local' | 'replace-remote' | 'epoch-change'} Trigger
+ * @typedef {'poll' | 'debounce' | 'startup' | 'installed' | 'manual' | 'approve' | 'replace-local' | 'replace-remote' | 'rejoin' | 'epoch-change'} Trigger
  */
 
 /**
@@ -46,6 +53,8 @@ const CONFLICT_LOG_MAX = 200;
  * @property {typeof fetch} [fetch]
  * @property {<T>(name: string, fn: () => Promise<T>) => Promise<T>} [lock] Defaults to `navigator.locks.request`.
  * @property {() => number} [now]
+ * @property {() => Promise<string>} [session] Id of the browser session: the same across worker
+ *   restarts, new after a browser restart. Without it a restart is never noticed.
  * @property {(origin: string) => Promise<boolean>} [hasAccess] True while the host permission
  *   for an origin pattern (`https://host/*`) is granted (`permissions.contains`). Checked
  *   after a network error, so a revoked permission stops with `no-access` instead of backing off.
@@ -54,6 +63,8 @@ const CONFLICT_LOG_MAX = 200;
 /**
  * @typedef {object} Engine
  * @property {(trigger: Trigger, opts?: RunOptions) => Promise<RunResult>} run
+ * @property {() => Promise<void>} dropWritten Forgets the state from before the last apply once
+ *   the browser has written its bookmarks; call it {@link WRITTEN_AFTER_MS} after a run.
  * @property {(applying: boolean) => void} setApplying In-memory flag so apply events do not re-arm the debounce each call.
  * @property {() => boolean} isApplying
  */
@@ -123,6 +134,7 @@ export function createEngine(deps) {
   const { bookmarks, storage } = deps;
   const now = deps.now ?? Date.now;
   const lock = deps.lock ?? ((name, fn) => navigator.locks.request(name, fn));
+  const session = deps.session ?? (async () => '');
   let applying = false;
 
   /** @type {Engine} */
@@ -134,6 +146,17 @@ export function createEngine(deps) {
       }
       return lock(LOCK_NAME, () => runLocked(settings, trigger, opts));
     },
+    async dropWritten() {
+      const settings = await loadSettings(storage);
+      if (!settings.endpoint) return;
+      await lock(LOCK_NAME, async () => {
+        const store = createExtStore(storage, settings.endpoint, settings.prefix);
+        const held = await store.getExt('unwritten');
+        // A record of an older browser session is for the next run to check.
+        if (!held || await store.getExt('session') !== await session()) return;
+        if (now() - held.ts >= WRITTEN_AFTER_MS) await store.setExt('unwritten', null);
+      });
+    },
     setApplying(value) {
       applying = value;
     },
@@ -141,6 +164,48 @@ export function createEngine(deps) {
       return applying;
     },
   };
+
+  /**
+   * On the first run of a browser session, checks that the browser still holds
+   * what the last run left. When changes were lost, the base is fitted to what
+   * the browser does hold, so the merge brings them again from the server.
+   * @param {ExtStore} store
+   * @param {Settings} settings
+   * @returns {Promise<void>}
+   */
+  async function startSession(store, settings) {
+    const id = await session();
+    if (await store.getExt('session') === id) return;
+    const [root] = await bookmarks.getTree();
+    const kind = detectBrowser(root);
+    const idMap = await store.getExt('idMap');
+    const held = await store.getExt('unwritten');
+    restoreIds(idMap, held?.ids ?? [], root, kind === 'chrome');
+    const pinned = await store.getExt('pinned');
+    // The placeholder is gone, or its id names another node by now.
+    if (pinned?.kind === 'chrome' && pinned.menu !== null && idMap.byGid.get('menu') !== pinned.menu) {
+      pinned.menu = null;
+      idMap.byLocal.delete(idMap.byGid.get('menu') ?? '');
+      idMap.byGid.delete('menu');
+    }
+    const after = held ? await store.get('base') : null;
+    /** @type {Tree | null} */
+    let base = null;
+    if (held && after) {
+      const roots = pinned ?? pickRoots(root, settings.rootSet);
+      // The run itself reports changed roots; the check waits until they are back.
+      if (!checkPinned(root, roots).ok) return;
+      const skip = new Set(await store.getExt('unrepresentable'));
+      base = baseOnDisk({
+        base: held.base === null ? null : project(await unpackTree(held.base), kind, skip),
+        between: await Promise.all(held.between.map(async (tree) => project(await unpackTree(tree), kind, skip))),
+        after: project(after, kind, skip),
+        disk: await readLocalTree(bookmarks, roots, idMap),
+        skip,
+      });
+    }
+    await store.startSession({ session: id, idMap, pinned, base });
+  }
 
   /**
    * One run under the lock.
@@ -162,10 +227,13 @@ export function createEngine(deps) {
         await old.setExt('pendingApply', null);
         await old.setExt('applyIntent', null);
         await old.setExt('replaceMode', null);
+        await old.setExt('unwritten', null);
         await old.setExt('staleVersions', null);
       }
       await storage.set({ [ACTIVE_SCOPE_KEY]: { endpoint: settings.endpoint, prefix: settings.prefix } });
     }
+
+    await startSession(store, settings);
 
     // 2. The session settles `pendingCommit` first. 3. Resume an interrupted apply:
     // the browser holds a partly applied tree, so the idle shortcut must not apply.
@@ -183,11 +251,19 @@ export function createEngine(deps) {
       await store.set('lastV', 0);
       await store.setExt('staleVersions', null);
     }
+    // Joining the profile that took the place of the old one is a first sync in merge mode,
+    // so nothing is deleted. The cached meta stays, so dropping encryption still asks.
+    if (trigger === 'rejoin') {
+      await store.setExt('replaceMode', null);
+      await store.set('base', null);
+      await store.set('lastV', 0);
+      await store.setExt('staleVersions', null);
+    }
     const replaceMode = await store.getExt('replaceMode');
     /** @type {RunOptions} */
     const sessionOpts = replaceMode ? { ...opts, firstSync: replaceMode } : opts;
-    // A replace overwrites one side, so it takes a fresh backup of this device first.
-    const replacing = trigger === 'replace-local' || trigger === 'replace-remote';
+    // A replace overwrites one side and a rejoin mixes two profiles, so both take a fresh backup first.
+    const replacing = trigger === 'replace-local' || trigger === 'replace-remote' || trigger === 'rejoin';
     if (replacing || (await store.get('base')) === null) await saveBackup(scope, replacing);
 
     const [treeRoot] = await bookmarks.getTree();
@@ -313,6 +389,7 @@ export function createEngine(deps) {
       if (!cache) await readLocal({ base: null, remote: null, firstSync: false });
       const { L, pinned, idMap } = /** @type {NonNullable<typeof cache>} */ (cache);
       const target = projectTree(merged);
+      await store.keepUnwritten(L, now());
       engine.setApplying(true);
       let outcome;
       try {
@@ -324,6 +401,8 @@ export function createEngine(deps) {
           }
           if (idMap.byGid.get('menu') !== id) {
             recordPlaceholder(idMap, id);
+            const [placeholder] = await bookmarks.get(id);
+            if (placeholder.dateAdded !== undefined) idMap.born?.set(id, placeholder.dateAdded);
             await store.setExt('idMap', idMap);
           }
         }
@@ -345,6 +424,9 @@ export function createEngine(deps) {
       } finally {
         engine.setApplying(false);
       }
+      // The disk write is due after the last change, so the wait starts now.
+      const held = await store.getExt('unwritten');
+      if (held) await store.setExt('unwritten', { ...held, ts: now() });
       if (outcome.status === 'aborted') throw outcome.error ?? new Error('apply aborted');
 
       // Clean when the re-read tree equals project(M); the unrepresentable set may have grown.

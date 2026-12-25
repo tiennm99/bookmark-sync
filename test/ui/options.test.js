@@ -18,7 +18,7 @@ const ACCESS_DOC = 'https://github.com/tiennm99/bookmark-sync/blob/main/docs/acc
 const TOKEN = 'example-token-not-real';
 
 const STOP_REASONS = [
-  'prefix-in-use', 'update-needed', 'flushed', 'noperm', 'auth', 'needs-passphrase', 'wrong-passphrase',
+  'prefix-in-use', 'update-needed', 'flushed', 'replaced', 'noperm', 'auth', 'needs-passphrase', 'wrong-passphrase',
   'epoch-confirm', 'bad-kdf', 'pending-rekey', 'rekey-conflict', 'foreign-slot', 'invalid-snapshot', 'invariant',
   'needs-confirm', 'roots-changed', 'no-access', 'backoff',
 ];
@@ -289,6 +289,13 @@ describe('renderOptions', () => {
       await confirm(root, 'Re-seed the server from this device', 'Yes, re-seed');
       expect(ext.sent.at(-2)).toEqual({ type: 'epoch-change', enc: 'aes-gcm', passphrase: 'correct horse', reseed: true });
       expect(input(root, 'passphrase').value).toBe('');
+    });
+
+    it('merges with a profile that was started again only after confirmation', async () => {
+      const root = await render({ status: statusReply({ last: { status: 'stopped', stop: 'replaced', commands: 3 } }) });
+      expect(ext.sentTypes()).not.toContain('rejoin');
+      await confirm(root, 'Merge with the new profile', 'Yes, merge');
+      expect(ext.sent).toContainEqual({ type: 'rejoin' });
     });
 
     it('re-seeds unencrypted when no passphrase is entered', async () => {

@@ -20,6 +20,25 @@ the live test (`npm run test:live`, see [development.md](development.md#tests-ag
   response limit. This decides when splitting snapshots per root becomes
   necessary rather than optional.
 
+## Restarted profiles
+
+- **"Up to date" on a profile that was started again.** When the data was
+  deleted and another device started again under the same prefix, an older
+  device with no edits reports "Up to date" while both are at the same version
+  number. An idle check reads only the version, to cost one command. The device
+  stops and asks as soon as either side changes; no bookmark is lost.
+
+## Browser crashes
+
+- **Edits in the last seconds before a crash.** Chromium writes bookmarks to
+  disk about 2.5 seconds after a change. After a crash, the extension brings
+  back everything that had been synced. An edit that was not synced yet is
+  lost, and when one bookmark was changed twice within those seconds, the first
+  of the two changes can win on every device.
+- **Undoing a synced change just before closing.** Deleting or reverting what a
+  sync brought, within about 10 seconds of that sync and right before the
+  browser closes, looks like a change lost in a crash, so it comes back.
+
 ## serverless-redis-http (self-hosted)
 
 - **Endpoint compatibility: confirmed.** SRH serves `/pipeline` and

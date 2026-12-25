@@ -60,6 +60,8 @@ export const ALLOWED_COMMANDS = Object.freeze([
  * - `prefix-in-use`: EXISTS > 0 on an absent meta, foreign meta, or WRONGTYPE.
  * - `update-needed`: unknown `schema`, `comp` or `enc`.
  * - `flushed`: nil head or `H < lastV` while `lastV > 0`.
+ * - `replaced`: the server holds another profile than the one this device synced with: the
+ *   data was deleted and a device started again under the same prefix.
  * - `noperm`: NOPERM reply; `detail` has the command and key.
  * - `auth`: HTTP 401.
  * - `needs-passphrase` / `wrong-passphrase`: encrypted profile without a usable key.
@@ -74,7 +76,7 @@ export const ALLOWED_COMMANDS = Object.freeze([
  * - `needs-confirm`: the mass-delete guard tripped.
  * - `roots-changed`: a pinned root vanished or its `syncing` flipped (client-reported).
  * - `backoff`: rate limit, quota, OOM or network; retry later.
- * @typedef {'prefix-in-use' | 'update-needed' | 'flushed' | 'noperm' | 'auth' | 'needs-passphrase' | 'wrong-passphrase' | 'epoch-confirm' | 'bad-kdf' | 'pending-rekey' | 'rekey-conflict' | 'foreign-slot' | 'invalid-snapshot' | 'invariant' | 'needs-confirm' | 'roots-changed' | 'no-access' | 'backoff'} StopReason
+ * @typedef {'prefix-in-use' | 'update-needed' | 'flushed' | 'replaced' | 'noperm' | 'auth' | 'needs-passphrase' | 'wrong-passphrase' | 'epoch-confirm' | 'bad-kdf' | 'pending-rekey' | 'rekey-conflict' | 'foreign-slot' | 'invalid-snapshot' | 'invariant' | 'needs-confirm' | 'roots-changed' | 'no-access' | 'backoff'} StopReason
  */
 
 /** Thrown by protocol functions for any {@link StopReason}; the session turns it into a result. */
@@ -108,12 +110,16 @@ export class ProtocolStop extends Error {
  * @property {(epoch: string, key: CryptoKey) => Promise<void>} [saveKey] Caches a key derived for a new epoch.
  * @property {boolean} [refuseNewEpoch] Set while this device commits its own epoch change: a
  *   snapshot in any other epoch stops with `rekey-conflict` instead of being resolved.
+ * @property {boolean} [joined] Set when this device holds a base, so a new epoch must belong to
+ *   the profile it joined; see {@link assertSameProfile}.
  */
 
 /**
  * @typedef {object} JoinOptions
  * @property {Enc} enc Encryption wanted when the profile is new.
  * @property {string} [passphrase] Required for an encrypted profile.
+ * @property {boolean} [known] The device held this prefix's profile before, so leftover keys are
+ *   its own and an absent meta is created without claiming the prefix.
  * @property {DeviceEntry | null} register Entry to HSET, or null when this first sync will commit.
  */
 
@@ -132,6 +138,8 @@ export class ProtocolStop extends Error {
  * @property {string} hash Envelope hash.
  * @property {number} ts Envelope ts.
  * @property {CommitMode} mode Transport used, so settling knows whether step 2 may be missing.
+ * @property {string} [profile] New profile id of a re-seed, so this device knows it as its own
+ *   even when the reply is lost.
  */
 
 /**
@@ -385,17 +393,18 @@ export async function join(ctx, opts) {
   /** @type {CryptoKey | null} */
   let key = null;
   if (read.state === 'absent') {
-    if (!await claimPrefix(ctx)) throw new ProtocolStop('prefix-in-use', 'prefix in use: it already holds keys');
+    if (!opts.known && !await claimPrefix(ctx)) throw new ProtocolStop('prefix-in-use', 'prefix in use: it already holds keys');
     const epoch = newEpochId();
+    const profile = newEpochId();
     /** @type {Meta} */
     let meta;
     if (opts.enc === 'aes-gcm') {
       if (!opts.passphrase) throw new ProtocolStop('needs-passphrase', 'choose a passphrase for the new encrypted profile');
       const kdf = newKdfParams();
       key = await deriveKey(opts.passphrase, kdf);
-      meta = buildMeta({ epoch, enc: 'aes-gcm', kdf, check: await makeCheck(key, ctx.prefix, epoch) });
+      meta = buildMeta({ epoch, enc: 'aes-gcm', kdf, check: await makeCheck(key, ctx.prefix, epoch), profile });
     } else {
-      meta = buildMeta({ epoch, enc: 'none' });
+      meta = buildMeta({ epoch, enc: 'none', profile });
     }
     const created = await createMeta(ctx, meta);
     if (!created.created) key = null;
@@ -441,6 +450,10 @@ async function openSnapshot(ctx, v, json, epoch, opts) {
   let state = epoch;
   let metaToWrite = null;
   if (envelope.epoch !== epoch.meta.epoch) {
+    if (opts.joined) {
+      if (envelope.newEpoch?.profile !== undefined) await assertSameProfile(ctx, epoch, envelope.newEpoch.profile);
+      else await checkProfile(ctx, epoch);
+    }
     if (opts.refuseNewEpoch) {
       throw new ProtocolStop('rekey-conflict', 'another device changed the profile epoch first', { v, epoch: envelope.epoch });
     }
@@ -490,7 +503,8 @@ export async function readSnapshot(ctx, v, epoch, epochOptions = {}) {
  * GETs the snapshot at `head` (already read by the idle check, so no extra
  * ZSCORE), and on a nil GET re-reads the head and retries, up to
  * {@link READ_RETRIES} times. Applies the chain check against `lastV` and
- * `baseHash` when `v - 1 === lastV` in the same epoch. Throws {@link ProtocolStop}.
+ * `baseHash` when `v - 1 === lastV` in the same epoch; the first snapshot of an epoch has no
+ * parent hash to check. Throws {@link ProtocolStop}.
  * @param {ProfileContext} ctx
  * @param {number} head Head version from the idle check.
  * @param {EpochState} epoch
@@ -504,7 +518,8 @@ export async function readLatest(ctx, head, epoch, chain, epochOptions = {}) {
     const res = await readSnapshot(ctx, h, epoch, epochOptions);
     if (res) {
       const env = res.snapshot.envelope;
-      if (chain.lastV > 0 && env.v - 1 === chain.lastV && env.epoch === epoch.meta.epoch && env.parentHash !== chain.baseHash) {
+      if (chain.lastV > 0 && env.v - 1 === chain.lastV && env.epoch === epoch.meta.epoch
+        && !(env.newEpoch && env.parentHash === '') && env.parentHash !== chain.baseHash) {
         throw new ProtocolStop('invalid-snapshot', `snapshot ${env.v} does not follow version ${chain.lastV} this device holds`, { v: env.v });
       }
       return res;
@@ -515,6 +530,40 @@ export async function readLatest(ctx, head, epoch, chain, epochOptions = {}) {
     h = next;
   }
   throw new ProtocolStop('backoff', 'the head kept moving while reading it', { v: h });
+}
+
+/**
+ * Tells an epoch change of the profile this device joined from another
+ * profile started under the same prefix after the data was deleted. Merging
+ * the second with the old base would read every bookmark it lacks as a
+ * deletion. The profile id decides; without one on both sides (a profile
+ * older than the field), the registry does, since a new profile starts an
+ * empty one. Throws a `replaced` {@link ProtocolStop}.
+ * @param {ProfileContext} ctx
+ * @param {EpochState} epoch
+ * @param {string | undefined} profile Profile id found on the server.
+ * @returns {Promise<void>}
+ */
+async function assertSameProfile(ctx, epoch, profile) {
+  const own = epoch.meta.profile;
+  if (own !== undefined && profile !== undefined ? own === profile : (await listDevices(ctx)).has(ctx.deviceId)) return;
+  throw new ProtocolStop('replaced', 'the server holds another profile than the one this device synced with');
+}
+
+/**
+ * Checks, when the head is not above the version this device holds, that the
+ * server still has the profile this device joined: one started again counts
+ * its versions from 1. An absent meta is not another profile, since a new one
+ * writes meta first. Throws {@link ProtocolStop}.
+ * @param {ProfileContext} ctx
+ * @param {EpochState} epoch
+ * @returns {Promise<void>}
+ */
+export async function checkProfile(ctx, epoch) {
+  const read = await readMeta(ctx);
+  if (read.state === 'absent') return;
+  const meta = usableMeta(read);
+  if (meta.epoch !== epoch.meta.epoch) await assertSameProfile(ctx, epoch, meta.profile);
 }
 
 /**
@@ -567,7 +616,7 @@ export async function resolveEpoch(ctx, envelope, current, opts = {}) {
     });
   }
   const key = params.enc === 'aes-gcm' ? await unlockEpoch(ctx, envelope.epoch, params, opts) : null;
-  const meta = buildMeta({ epoch: envelope.epoch, enc: params.enc, kdf: params.kdf, check: params.check });
+  const meta = buildMeta({ epoch: envelope.epoch, enc: params.enc, kdf: params.kdf, check: params.check, profile: params.profile });
   return {
     kind: 'accept',
     epoch: { meta, key, seenEncrypted: current.seenEncrypted || params.enc === 'aes-gcm' },

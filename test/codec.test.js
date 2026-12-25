@@ -429,6 +429,13 @@ describe('meta', () => {
     expect(parseMeta(serializeMeta(meta))).toEqual({ state: 'ok', meta });
   });
 
+  it('carries the profile id last, and ignores one that is not a valid id', () => {
+    const meta = buildMeta({ epoch: EPOCH, enc: 'none', profile: 'p1' });
+    expect(Object.keys(meta)).toEqual(['app', 'schema', 'epoch', 'enc', 'profile']);
+    expect(parseMeta(serializeMeta(meta))).toEqual({ state: 'ok', meta });
+    expect(parseMeta(JSON.stringify({ ...meta, profile: 7 })).meta).not.toHaveProperty('profile');
+  });
+
   it('refuses inconsistent meta input', () => {
     expect(() => buildMeta({ epoch: EPOCH, enc: 'aes-gcm' })).toThrow(TypeError);
     expect(() => buildMeta({ epoch: EPOCH, enc: 'none', kdf })).toThrow(TypeError);

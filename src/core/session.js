@@ -15,8 +15,8 @@ import { RedisRestError } from './redis-rest.js';
 import { merge3, reinsertNodes, restrictTree } from './merge3.js';
 import { checkGuard, confirmedFor } from './guard.js';
 import {
-  K, PENDING_REKEY_POLLS, ProtocolStop, join, readHead, readLatest, commit, settle, writeMeta,
-  deleteSnapshots, registerDevice,
+  K, PENDING_REKEY_POLLS, ProtocolStop, join, readHead, readLatest, readMeta, commit, settle, writeMeta,
+  checkProfile, deleteSnapshots, registerDevice,
 } from './protocol.js';
 
 /** @import { Tree, Meta, Enc, DeviceKind, NewEpoch } from './codec.js' */
@@ -49,6 +49,8 @@ export const COMMIT_RETRIES = 5;
  * @property {string[] | null} approved Approved removal root gids, consumed by the next run.
  * @property {boolean} dirty Local edits since the last complete run. Clients set it on edits;
  *   the session clears it when the idle check finds no change or `apply` reports `clean`.
+ * @property {boolean} baseAltered `base` was fitted to a working copy that lost changes, so it is no
+ *   server version: the next run pulls the head even at `lastV`, and clears this.
  * @property {number} pendingRekeyPolls Consecutive polls that met an unintroduced epoch; reset on accept.
  */
 
@@ -171,6 +173,7 @@ export async function resetProfileState(store) {
   await store.set('needsConfirm', null);
   await store.set('approved', null);
   await store.set('meta', null);
+  await store.set('baseAltered', false);
   await store.set('pendingRekeyPolls', 0);
 }
 
@@ -285,13 +288,41 @@ async function newEpochState(ctx, client, change, current) {
     throw new ProtocolStop('needs-passphrase', 'this profile is encrypted: enter the passphrase to keep it encrypted, or confirm turning encryption off', { weaken: true });
   }
   const epoch = newEpochId();
-  if (change.enc !== 'aes-gcm') return { meta: buildMeta({ epoch, enc: 'none' }), key: null, seenEncrypted: current.seenEncrypted };
+  // A re-seed starts a new profile: a device that was ahead of this one must not follow it
+  // with its old base, which would read what this device never had as deleted.
+  const profile = change.reseed ? newEpochId() : current.meta.profile;
+  if (change.enc !== 'aes-gcm') return { meta: buildMeta({ epoch, enc: 'none', profile }), key: null, seenEncrypted: current.seenEncrypted };
   if (!change.passphrase) throw new ProtocolStop('needs-passphrase', 'choose a passphrase for the new epoch');
   const kdf = newKdfParams();
   const key = await deriveKey(change.passphrase, kdf);
-  const meta = buildMeta({ epoch, enc: 'aes-gcm', kdf, check: await makeCheck(key, ctx.prefix, epoch) });
+  const meta = buildMeta({ epoch, enc: 'aes-gcm', kdf, check: await makeCheck(key, ctx.prefix, epoch), profile });
   if (client.saveKey) await client.saveKey(epoch, key);
   return { meta, key, seenEncrypted: true };
+}
+
+/**
+ * A first sync, replace or rejoin on a server without a head, by a device that
+ * still has a cached meta. Unless the server's meta is that one, the cached
+ * epoch belongs to data that is gone: committing in it would leave the profile
+ * without meta, or put plain text into another device's new encrypted profile.
+ * So the device joins again, and never drops encryption without a confirmation.
+ * @param {ProfileContext} ctx
+ * @param {SessionClient} client
+ * @param {EpochState} cached
+ * @param {RunOptions} opts
+ * @returns {Promise<EpochState>}
+ */
+async function joinEmptied(ctx, client, cached, opts) {
+  const read = await readMeta(ctx);
+  if (read.state === 'ok' && read.meta.epoch === cached.meta.epoch) return cached;
+  if (cached.seenEncrypted && read.state === 'ok' && read.meta.enc === 'none' && !opts.confirmWeaken) {
+    throw new ProtocolStop('epoch-confirm', 'the new profile is not encrypted: confirm to continue', { epoch: read.meta.epoch, enc: 'none' });
+  }
+  const enc = cached.seenEncrypted ? 'aes-gcm' : opts.enc ?? 'none';
+  const next = await join(ctx, { enc, passphrase: opts.passphrase, known: true, register: null });
+  if (next.key && client.saveKey) await client.saveKey(next.meta.epoch, next.key);
+  await client.store.set('meta', next.meta);
+  return next;
 }
 
 /**
@@ -338,14 +369,22 @@ async function sync(client, ctx, opts) {
   // Restart: settle a commit whose reply was lost, before anything else.
   const pending = await store.get('pendingCommit');
   if (pending) {
-    await settle({ ...ctx, commitMode: pending.mode }, pending);
+    const { kind } = await settle({ ...ctx, commitMode: pending.mode }, pending);
+    if (kind === 'won' && pending.profile !== undefined) {
+      // This device's own re-seed: the new profile is the one it belongs to.
+      const meta = await store.get('meta');
+      if (meta) await store.set('meta', { ...meta, profile: pending.profile });
+    }
     await store.set('pendingCommit', null);
   }
 
   let base = await store.get('base');
   const firstSync = base === null;
   const lastV = firstSync ? 0 : (await store.get('lastV') ?? 0);
+  epochOptions.joined = !firstSync;
   const baseHash = base ? await hashTree(base) : '';
+  const altered = !firstSync && !!await store.get('baseAltered');
+  const chain = altered ? { lastV: 0, baseHash: '' } : { lastV, baseHash };
   const cachedMeta = await store.get('meta');
   /** @type {EpochState} */
   let epoch;
@@ -369,14 +408,17 @@ async function sync(client, ctx, opts) {
   // A. Idle check.
   const head = await readHead(ctx);
   const change = opts.epochChange;
-  const flushed = lastV > 0 && (head === null || head < lastV);
+  if (firstSync && head === null && cachedMeta) epoch = await joinEmptied(ctx, client, epoch, opts);
+  const flushed = !firstSync && (head === null || head < lastV);
+  // Another device may have started a new profile since: a re-seed must not overwrite it.
+  if (flushed) await checkProfile(ctx, epoch);
   if (flushed && !change?.reseed) {
     throw new ProtocolStop('flushed', 'the database was flushed or swapped: re-seed or join', { head, lastV });
   }
   const approved = new Set(await store.get('approved') ?? []);
   /** @type {Tree | null} */
   let local = null;
-  if (!firstSync && head === lastV && !change && approved.size === 0) {
+  if (!firstSync && !altered && head === lastV && !change && approved.size === 0) {
     if (!await store.get('dirty')) return { status: 'idle', v: lastV };
     local = await client.readLocal({ base, remote: null, firstSync: false });
     if (await hashTree(local) === await hashTree(project(/** @type {Tree} */ (base)))) {
@@ -394,15 +436,16 @@ async function sync(client, ctx, opts) {
     for (let v = Math.max(1, lastV - K + 1); v <= lastV; v++) versions.push(v);
     await deleteSnapshots(ctx, versions);
     remote = { v: lastV, tree: /** @type {Tree} */ (base), hash: baseHash, confirmed: undefined };
-  } else if (head !== null && head > lastV) {
-    const res = await readLatest(ctx, head, epoch, { lastV, baseHash }, epochOptions);
+  } else if (head !== null && (head > lastV || altered)) {
+    const res = await readLatest(ctx, head, epoch, chain, epochOptions);
     if (res) {
       remote = remoteOf(res.snapshot);
       await acceptEpoch(res.epoch);
-    } else if (lastV > 0) {
+    } else if (!firstSync) {
       throw new ProtocolStop('flushed', 'the head vanished while reading it', { lastV });
     }
   } else if (base) {
+    await checkProfile(ctx, epoch);
     remote = { v: lastV, tree: base, hash: baseHash, confirmed: undefined };
   }
   if (await store.get('pendingRekeyPolls')) await store.set('pendingRekeyPolls', 0);
@@ -492,7 +535,10 @@ async function sync(client, ctx, opts) {
       confirmed,
     });
     /** @type {PendingCommit} */
-    let pc = { v, hash: envelope.hash, ts: envelope.ts, mode: ctx.commitMode };
+    let pc = {
+      v, hash: envelope.hash, ts: envelope.ts, mode: ctx.commitMode,
+      ...(change?.reseed ? { profile: writing.meta.profile } : {}),
+    };
     await store.set('pendingCommit', pc);
     const input = { rv, rHash: remote?.hash ?? '', envelope, epoch, epochOptions: commitOptions };
     let outcome;
@@ -509,6 +555,8 @@ async function sync(client, ctx, opts) {
     if (outcome.kind === 'reply-lost') {
       throw new ProtocolStop('backoff', 'the commit reply was lost; it is settled on the next run', { v });
     }
+    // A won re-seed is this device's profile from here on, even if a later step fails.
+    if (outcome.kind === 'won' && change?.reseed) await store.set('meta', { ...epoch.meta, profile: writing.meta.profile });
     await store.set('pendingCommit', null);
     if (outcome.kind === 'won') {
       won = outcome.v;
@@ -522,7 +570,7 @@ async function sync(client, ctx, opts) {
     }
     // Stale: pull the head again and re-merge with the same base and L.
     const again = await readHead(ctx);
-    const res = again === null ? null : await readLatest(ctx, again, epoch, { lastV, baseHash }, commitOptions);
+    const res = again === null ? null : await readLatest(ctx, again, epoch, chain, commitOptions);
     if (!res) throw new ProtocolStop('flushed', 'the head vanished during a commit', { lastV });
     remote = remoteOf(res.snapshot);
     await acceptEpoch(res.epoch);
@@ -545,11 +593,12 @@ async function sync(client, ctx, opts) {
   const v = won ?? /** @type {Remote} */ (remote).v;
   const report = await client.apply(merged, { v, hash: await hashTree(merged) });
   await store.setBase(merged, v);
+  if (altered) await store.set('baseAltered', false);
   if (report.clean) await store.set('dirty', false);
   if (await store.get('needsConfirm')) await store.set('needsConfirm', null);
   if (approved.size > 0) await store.set('approved', null);
 
-  const status = won !== null ? 'pushed' : (firstSync || v !== lastV ? 'pulled' : 'idle');
+  const status = won !== null ? 'pushed' : (firstSync || altered || v !== lastV ? 'pulled' : 'idle');
   return staleVersions ? { status, v, staleVersions } : { status, v };
 }
 
@@ -559,5 +608,6 @@ async function sync(client, ctx, opts) {
  * @returns {NewEpoch}
  */
 function epochParams(meta) {
-  return meta.enc === 'aes-gcm' ? { enc: meta.enc, kdf: meta.kdf, check: meta.check } : { enc: meta.enc };
+  const { enc, kdf, check, profile } = meta;
+  return { enc, ...(enc === 'aes-gcm' ? { kdf, check } : {}), ...(profile === undefined ? {} : { profile }) };
 }

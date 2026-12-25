@@ -15,6 +15,8 @@ import { rootLocalId } from './roots.js';
  * @typedef {object} IdMap
  * @property {Map<string, string>} byGid gid → localId.
  * @property {Map<string, string>} byLocal localId → gid.
+ * @property {Map<string, number>} [born] localId → creation time, for the nodes read or created
+ *   so far. Saved for mapped nodes, to notice an id that the browser gave out again.
  */
 
 /**
@@ -52,7 +54,7 @@ import { rootLocalId } from './roots.js';
  * @returns {IdMap}
  */
 export function emptyIdMap() {
-  return { byGid: new Map(), byLocal: new Map() };
+  return { byGid: new Map(), byLocal: new Map(), born: new Map() };
 }
 
 /**
@@ -80,6 +82,7 @@ export async function readLocalTree(api, pinned, idMap) {
    * @returns {LocalNode | null}
    */
   const convert = (node) => {
+    if (node.dateAdded !== undefined) idMap.born?.set(node.id, node.dateAdded);
     if (node.unmodifiable === 'managed' || node.id === placeholder) return null;
     let gid = idMap.byLocal.get(node.id) ?? null;
     if (gid !== null && rootKeys.has(gid)) return null;

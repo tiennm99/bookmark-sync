@@ -53,7 +53,7 @@ describe('first sync', () => {
     expect(a.state.pendingCommit).toBeNull();
     const env = storedEnvelope(fake, 1);
     expect(env.parentHash).toBe('');
-    expect(env.newEpoch).toEqual({ enc: 'none' });
+    expect(env.newEpoch).toEqual({ enc: 'none', profile: a.state.meta.profile });
     expect(env.dev).toBe(a.state.deviceId);
     const devices = /** @type {Record<string, string>} */ (fake.dump()[`${P}devices`]);
     expect(JSON.parse(devices[a.state.deviceId])).toEqual({ name: 'A', kind: 'web', lastCommit: { v: 1, ts: env.ts } });
@@ -132,10 +132,10 @@ describe('idle and loop avoidance', () => {
     expect(b.state.dirty).toBe(false);
   });
 
-  it('a change costs ZSCORE + commit + HSET on the origin and ZSCORE + GET elsewhere', async () => {
+  it('a change costs ZSCORE + GET meta + commit + HSET on the origin and ZSCORE + GET elsewhere', async () => {
     const { fake, a, b } = await twoDevices();
     a.edit((r) => r.other.push(bm('n', 'N')));
-    expect(await a.run()).toMatchObject({ status: 'pushed', v: 2, commands: 5 });
+    expect(await a.run()).toMatchObject({ status: 'pushed', v: 2, commands: 6 });
     fake.clearLog();
     expect(await b.run()).toMatchObject({ status: 'pulled', v: 2, commands: 2 });
     expect(b.working).toEqual(a.working);
@@ -351,7 +351,7 @@ describe('mass-delete guard', () => {
     fake.clearLog();
     const res = await b.run();
     expect(res).toMatchObject({ status: 'stopped', stop: 'needs-confirm' });
-    expect(fake.log.map((e) => e.name)).toEqual(['ZSCORE']);
+    expect(fake.log.map((e) => e.name)).toEqual(['ZSCORE', 'GET']);
     expect(b.state.needsConfirm.summary).toHaveLength(60);
     expect(b.state.needsConfirm.v).toBe(1);
 
@@ -378,6 +378,10 @@ describe('mass-delete guard', () => {
   });
 });
 
+const wipeAll = (/** @type {ReturnType<typeof setup>['fake']} */ fake) => {
+  for (const key of Object.keys(fake.dump())) if (key.startsWith(P)) fake.admin(['DEL', key]);
+};
+
 describe('flush, re-seed and prefix ownership', () => {
   it('a flushed database stops; a re-seed starts numbering at lastV + 1', async () => {
     const { fake, a, b } = await twoDevices();
@@ -388,12 +392,255 @@ describe('flush, re-seed and prefix ownership', () => {
     expect(res).toMatchObject({ status: 'pushed', v: 2 });
     const env = storedEnvelope(fake, 2);
     expect(env.parentHash).toBe('');
-    expect(env.newEpoch).toEqual({ enc: 'none' });
+    expect(env.newEpoch).toEqual({ enc: 'none', profile: a.state.meta.profile });
     expect(storedMeta(fake).epoch).toBe(env.epoch);
     expect(fake.type(`${P}snap:1`)).toBe('none');
-    // The other device follows the new epoch.
+    // To every other device it is a new profile.
+    expect(await b.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+  });
+
+  describe('another device starts the profile again after its data was deleted', () => {
+    /* A and B share a profile at version 1; its keys go and C creates a new one, also at version 1. */
+    async function startedAgain() {
+      const { fake, redis, a, b } = await twoDevices();
+      for (const key of ['meta', 'head', 'devices', 'snap:1']) fake.admin(['DEL', `${P}${key}`]);
+      const c = device(redis, { name: 'C', initial: tree({ toolbar: [bm('x', 'X')] }) });
+      expect(await c.run()).toMatchObject({ status: 'pushed', v: 1 });
+      return { fake, redis, a, b, c };
+    }
+
+    it('at a higher version, the old device stops and keeps its bookmarks', async () => {
+      const { a, c } = await startedAgain();
+      c.edit((r) => r.toolbar.push(bm('y', 'Y')));
+      expect(await c.run()).toMatchObject({ status: 'pushed', v: 2 });
+      const before = structuredClone(a.working);
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+      expect(a.working).toEqual(before);
+      expect(a.state.lastV).toBe(1);
+    });
+
+    it('a re-seed asked for before the new profile was seen does not overwrite it', async () => {
+      const { fake, redis, a } = await twoDevices();
+      a.edit((r) => r.other.push(bm('n', 'N')));
+      await a.run();
+      for (const key of ['meta', 'head', 'devices', 'snap:1', 'snap:2']) fake.admin(['DEL', `${P}${key}`]);
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'flushed' });
+      const c = device(redis, { name: 'C', initial: tree({ toolbar: [bm('x', 'X')] }) });
+      await c.run();
+      const before = fake.dump();
+      expect(await a.run({ epochChange: { enc: 'none', reseed: true } })).toMatchObject({ status: 'stopped', stop: 'replaced' });
+      expect(fake.dump()).toEqual(before);
+    });
+
+    it('at a lower version, it is told apart from a flushed database', async () => {
+      const { fake, redis, a } = await twoDevices();
+      a.edit((r) => r.other.push(bm('n', 'N')));
+      await a.run();
+      for (const key of ['meta', 'head', 'devices', 'snap:1', 'snap:2']) fake.admin(['DEL', `${P}${key}`]);
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'flushed' });
+      expect(await device(redis, { name: 'C' }).run()).toMatchObject({ status: 'pushed', v: 1 });
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+    });
+
+    it('at the same version, an edit on the old device is not written over the new profile', async () => {
+      const { fake, a, c } = await startedAgain();
+      a.edit((r) => r.other.push(bm('n', 'N')));
+      const before = fake.dump();
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+      expect(fake.dump()).toEqual(before);
+      c.edit((r) => r.toolbar.push(bm('y', 'Y')));
+      expect(await c.run()).toMatchObject({ status: 'pushed', v: 2 });
+    });
+
+    it('an encryption change on the old device does not take over the new profile', async () => {
+      const { fake, a } = await startedAgain();
+      const before = fake.dump();
+      expect(await a.run({ epochChange: { enc: 'none' } })).toMatchObject({ status: 'stopped', stop: 'replaced' });
+      expect(fake.dump()).toEqual(before);
+    });
+
+    it('stops before asking for the passphrase of an encrypted new profile', async () => {
+      const { a, c } = await startedAgain();
+      expect(await c.run({ epochChange: { enc: 'aes-gcm', passphrase: 'pw' } })).toMatchObject({ status: 'pushed', v: 2 });
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+    });
+  });
+
+  describe('a re-seed is a new profile for every other device', () => {
+    /* A holds version 1; B is `ahead` versions further when the data goes. */
+    async function flushedWhileBAhead(ahead) {
+      const { fake, a, b } = await twoDevices();
+      for (let i = 1; i <= ahead; i++) {
+        b.edit((r) => r.other.push(bm(`onlyB${i}`, `only on B ${i}`)));
+        await b.run();
+      }
+      wipeAll(fake);
+      return { fake, a, b };
+    }
+
+    for (const [ahead, name] of [[0, 'passes'], [1, 'reaches'], [3, 'stays below']]) {
+      it(`when it ${name} the version of a device that knew more, that device keeps its bookmarks`, async () => {
+        const { fake, a, b } = await flushedWhileBAhead(ahead);
+        expect(await a.run({ epochChange: { enc: 'none', reseed: true } })).toMatchObject({ status: 'pushed', v: 2 });
+        const kept = structuredClone(b.working);
+        const server = fake.dump();
+        b.state.dirty = true;
+        b.edit((r) => r.other.push(bm('late', 'late')));
+        expect(await b.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+        expect(await b.run({ epochChange: { enc: 'none', reseed: true } })).toMatchObject({ status: 'stopped', stop: 'replaced' });
+        expect(b.working.roots.other).toEqual([...kept.roots.other, bm('late', 'late')]);
+        expect(fake.dump()).toEqual(server);
+        // Joining again, as "Merge with the new profile" does.
+        b.state.base = null;
+        b.state.lastV = 0;
+        expect(await b.run()).toMatchObject({ status: 'pushed', v: 3 });
+        expect(await a.run()).toMatchObject({ status: 'pulled', v: 3 });
+        expect(a.working).toEqual(b.working);
+        for (let i = 1; i <= ahead; i++) expect(indexTree(a.working).has(gid(`onlyB${i}`))).toBe(true);
+      });
+    }
+
+    it('the device itself knows its own re-seed when the commit reply was lost', async () => {
+      const { fake, a } = await flushedWhileBAhead(0);
+      fake.addFault({ kind: 'drop-reply', match: (req) => req.endpoint === 'multi-exec' });
+      const before = structuredClone(a.working);
+      expect(await a.run({ epochChange: { enc: 'none', reseed: true } })).toMatchObject({ status: 'stopped', stop: 'backoff' });
+      expect(await a.run()).toMatchObject({ status: 'pulled', v: 2 });
+      expect(a.working).toEqual(before);
+      expect(storedMeta(fake)).toEqual(a.state.meta);
+      a.edit((r) => r.other.push(bm('n', 'N')));
+      expect(await a.run()).toMatchObject({ status: 'pushed', v: 3 });
+    });
+  });
+
+  describe('a first sync by a device that knew the prefix, on an emptied server', () => {
+    /* A and B at version 1, B one bookmark ahead of what A knows, then no data at all. */
+    async function emptied(enc) {
+      const { fake, redis } = setup();
+      const a = device(redis, { name: 'A', initial: T0 });
+      const b = device(redis, { name: 'B' });
+      await a.run(enc ? { enc: 'aes-gcm', passphrase: 'pw' } : {});
+      await b.run(enc ? { passphrase: 'pw' } : {});
+      b.edit((r) => r.other.push(bm('b1', 'B1')));
+      await b.run();
+      wipeAll(fake);
+      return { fake, redis, a, b };
+    }
+    const forget = (/** @type {ReturnType<typeof device>} */ d) => Object.assign(d.state, { base: null, lastV: 0 });
+
+    for (const firstSync of /** @type {const} */ (['replace-remote', 'replace-local'])) {
+      it(`"${firstSync}" starts a profile that others can join, and an old device keeps its bookmarks`, async () => {
+        const { fake, redis, a, b } = await emptied(false);
+        forget(a);
+        expect(await a.run({ firstSync })).toMatchObject({ status: 'pushed', v: 1 });
+        expect(storedMeta(fake)).toEqual(a.state.meta);
+        expect(storedEnvelope(fake, 1).epoch).toBe(a.state.meta.epoch);
+        expect(await device(redis, { name: 'C' }).run()).toMatchObject({ status: 'pulled', v: 1 });
+        for (let i = 0; i < 2; i++) {
+          a.edit((r) => r.menu.push(bm(`m${i}`, `M${i}`)));
+          await a.run();
+          // At the same version, an idle check cannot tell yet (docs/known-issues.md).
+          expect((await b.run()).status).not.toBe('pulled');
+        }
+        expect(await b.run()).toMatchObject({ stop: 'replaced' });
+        expect(indexTree(b.working).has(gid('b1'))).toBe(true);
+      });
+    }
+
+    it('writes no plain text into a new encrypted profile that has no commit yet', async () => {
+      const { fake, redis, a } = await emptied(false);
+      const c = device(redis, { name: 'C' });
+      fake.addFault({ kind: 'fail-request', match: (req) => req.endpoint === 'multi-exec' });
+      await c.run({ enc: 'aes-gcm', passphrase: 'new' });
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+      forget(a);
+      expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'needs-passphrase' });
+      expect(fake.type(`${P}snap:1`)).toBe('none');
+      expect(await a.run({ passphrase: 'new' })).toMatchObject({ status: 'pushed', v: 1 });
+      expect(storedEnvelope(fake, 1).enc).toBe('aes-gcm');
+    });
+
+    it('a device of an encrypted profile starts again only encrypted, and asks before it joins a plain one', async () => {
+      const { fake, redis, a, b } = await emptied(true);
+      forget(a);
+      expect(await a.run({ firstSync: 'replace-remote' })).toMatchObject({ status: 'stopped', stop: 'needs-passphrase' });
+      expect(Object.keys(fake.dump())).toEqual([]);
+      const c = device(redis, { name: 'C' });
+      fake.addFault({ kind: 'fail-request', match: (req) => req.endpoint === 'multi-exec' });
+      await c.run();
+      forget(b);
+      expect(await b.run()).toMatchObject({ status: 'stopped', stop: 'epoch-confirm' });
+      expect(fake.type(`${P}snap:1`)).toBe('none');
+      expect(await b.run({ confirmWeaken: true })).toMatchObject({ status: 'pushed', v: 1 });
+    });
+
+    it('an encrypted first sync that failed goes on without asking for the passphrase again', async () => {
+      const { fake, redis } = setup();
+      const a = device(redis, { name: 'A', initial: T0 });
+      fake.addFault({ kind: 'fail-request', match: (req) => req.endpoint === 'multi-exec' });
+      expect(await a.run({ enc: 'aes-gcm', passphrase: 'pw' })).toMatchObject({ status: 'stopped', stop: 'backoff' });
+      expect(await a.run()).toMatchObject({ status: 'pushed', v: 1 });
+    });
+  });
+
+  it('a won re-seed is still its own profile when the next request fails', async () => {
+    const { fake, a } = await twoDevices();
+    wipeAll(fake);
+    fake.addFault({ kind: 'fail-request', match: (req) => req.commands[0][0] === 'HSET' });
+    expect(await a.run({ epochChange: { enc: 'none', reseed: true } })).toMatchObject({ status: 'stopped', stop: 'backoff' });
+    expect(await a.run()).toMatchObject({ status: 'pulled', v: 2 });
+    expect(storedMeta(fake)).toEqual(a.state.meta);
+  });
+
+  it('an altered base pulls the head again at the same version, and a flush is still noticed', async () => {
+    const { fake, a } = await twoDevices();
+    // The working copy lost "c", and the base was fitted to it.
+    a.edit((r) => {
+      r.other = [];
+    });
+    a.state.base = structuredClone(a.working);
+    a.state.baseAltered = true;
+    expect(await a.run()).toMatchObject({ status: 'pulled', v: 1 });
+    expect(a.working).toEqual(T0);
+    expect(a.state.baseAltered).toBe(false);
+    a.state.baseAltered = true;
+    wipeAll(fake);
+    expect(await a.run()).toMatchObject({ status: 'stopped', stop: 'flushed' });
+  });
+
+  it('a device missing from the registry still follows an epoch change', async () => {
+    const { fake, a, b } = await twoDevices();
+    fake.admin(['HDEL', `${P}devices`, b.state.deviceId]);
+    await a.run({ epochChange: { enc: 'aes-gcm', passphrase: 'pw' } });
+    a.edit((r) => r.other.push(bm('n', 'N')));
+    await a.run();
+    expect(await b.run({ passphrase: 'pw' })).toMatchObject({ status: 'pulled', v: 3 });
+    expect(b.state.meta.profile).toBe(a.state.meta.profile);
+  });
+
+  it('a profile without an id falls back to the registry', async () => {
+    const { fake, a, b } = await twoDevices();
+    const meta = storedMeta(fake);
+    delete meta.profile;
+    fake.admin(['SET', `${P}meta`, JSON.stringify(meta)]);
+    for (const d of [a, b]) delete d.state.meta.profile;
+    await a.run({ epochChange: { enc: 'none' } });
     expect(await b.run()).toMatchObject({ status: 'pulled', v: 2 });
-    expect(b.state.meta.epoch).toBe(env.epoch);
+    fake.admin(['DEL', `${P}devices`]);
+    await a.run({ epochChange: { enc: 'none' } });
+    fake.admin(['HDEL', `${P}devices`, b.state.deviceId]);
+    expect(await b.run()).toMatchObject({ status: 'stopped', stop: 'replaced' });
+  });
+
+  it('follows an epoch change even when many versions passed since', async () => {
+    const { a, b } = await twoDevices();
+    expect(await a.run({ epochChange: { enc: 'none' } })).toMatchObject({ status: 'pushed', v: 2 });
+    for (let i = 0; i < K + 5; i++) {
+      a.edit((r) => r.menu.push(bm(`i${i}`, `I${i}`)));
+      await a.run();
+    }
+    expect(await b.run()).toMatchObject({ status: 'pulled', v: K + 7 });
+    expect(b.working).toEqual(a.working);
   });
 
   it('a re-seed of an encrypted profile without a passphrase stops instead of writing plain text', async () => {
@@ -595,7 +842,7 @@ describe('encryption and epochs', () => {
     const v3 = storedEnvelope(fake, 3);
     expect(storedEnvelope(fake, 2).epoch).toBe(oldEpoch);
     expect(v3.epoch).not.toBe(oldEpoch);
-    expect(v3.newEpoch).toEqual({ enc: 'none' });
+    expect(v3.newEpoch).toEqual({ enc: 'none', profile: a.state.meta.profile });
     expect(v3.parentHash).toBe('');
     expect(indexTree(a.working).has(gid('fromB'))).toBe(true);
     expect(await b.run()).toMatchObject({ status: 'pulled', v: 3 });

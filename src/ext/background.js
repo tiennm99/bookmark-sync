@@ -7,7 +7,7 @@
 
 import { deleteSnapshots, forgetDevice, listDevices, readHead } from '../core/protocol.js';
 import { createRedisClient } from '../core/redis-rest.js';
-import { createEngine } from './engine.js';
+import { WRITTEN_AFTER_MS, createEngine } from './engine.js';
 import { createExtStore, loadSettings, saveSettings, scopeId } from './store.js';
 
 /** @import { RunResult, RunOptions } from '../core/session.js' */
@@ -28,6 +28,7 @@ export const ALARM_DEBOUNCE = 'debounce';
  *   | {type: 'approve'}
  *   | {type: 'replace-local'}
  *   | {type: 'replace-remote'}
+ *   | {type: 'rejoin'}
  *   | {type: 'settings-changed'}
  *   | {type: 'list-devices'}
  *   | {type: 'forget-device', deviceId: string}
@@ -73,6 +74,9 @@ const NOTIFIED_KEY = 'notifiedStop';
 
 /** Unscoped key written by the engine with the backup taken before a first sync or a replace. */
 const BACKUP_KEY = 'backup';
+
+/** `storage.session` key with a random id of this browser session. */
+const SESSION_KEY = 'session';
 
 /** Seconds of inactivity `idle.queryState` uses; the poll checks only for `locked`. */
 const IDLE_SECONDS = 60;
@@ -127,11 +131,25 @@ export function registerListeners(api) {
     bookmarks,
     storage: /** @type {import('./store.js').StorageArea} */ (/** @type {unknown} */ (storage)),
     fetch: (input, init) => fetch(input, init),
+    ...(api.storage.session ? { session: browserSession } : {}),
     ...(api.permissions?.contains ? { hasAccess: (origin) => api.permissions.contains({ origins: [origin] }) } : {}),
   });
   let importing = false;
   // A bookmark event arrived during an apply (ours or the user's); checked after the run.
   let eventDuringApply = false;
+
+  /**
+   * Id of this browser session: `storage.session` outlives the worker but not
+   * the browser. The engine calls it under its lock, so two calls never race to create it.
+   * @returns {Promise<string>}
+   */
+  async function browserSession() {
+    const stored = (await api.storage.session.get(SESSION_KEY))[SESSION_KEY];
+    if (typeof stored === 'string') return stored;
+    const id = crypto.randomUUID();
+    await api.storage.session.set({ [SESSION_KEY]: id });
+    return id;
+  }
 
   /**
    * Logs a failed background task instead of leaving an unhandled rejection.
@@ -236,6 +254,8 @@ export function registerListeners(api) {
         await ctx.store.setExt('backoff', null);
       }
     }
+    // The worker outlives this wait. If it is stopped anyway, the record only costs a check later.
+    setTimeout(() => guard(engine.dropWritten()), WRITTEN_AFTER_MS + 500);
     await storage.set({ [LAST_RESULT_KEY]: { scope, result } });
     await showResult(result);
     return result;
@@ -322,6 +342,10 @@ export function registerListeners(api) {
       case 'replace-local':
       case 'replace-remote':
         return runAndRecord(msg.type);
+      case 'rejoin':
+        // The user joins the profile that took the place of the one this device knew.
+        if ((await lastResult())?.stop !== 'replaced') return { error: 'the server still holds the profile this device knows' };
+        return runAndRecord('rejoin');
       case 'settings-changed': {
         await ensurePollAlarm();
         // A result, badge or notice from another endpoint or prefix no longer applies.

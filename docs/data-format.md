@@ -79,6 +79,7 @@ Plain JSON at `<P>meta`:
 | `enc` | `"none"` or `"aes-gcm"`. |
 | `kdf` | Only when `enc` is `"aes-gcm"`: `{"alg":"PBKDF2-SHA256","iter":…,"salt":…}`. `iter` is an integer of at least 100,000 (600,000 by default); `salt` is 16 random bytes. |
 | `check` | Only when `enc` is `"aes-gcm"`: `{"iv":…,"ct":…}`, the AES-GCM encryption of the UTF-8 string `bookmark-sync` (see below the table for its AAD). |
+| `profile` | A random UUID set when the profile is created and kept through every epoch change except a re-seed, so a client can tell its profile from another one started later under the same prefix. Absent in a profile created before the field existed. |
 
 The AAD of `check` is the UTF-8 of `bookmark-sync|<P>|<epoch>|check`.
 
@@ -99,7 +100,7 @@ Plain JSON at `<P>snap:<v>`, one per version:
 | `enc` | As in meta. |
 | `iv` | 12 random bytes when `enc` is `"aes-gcm"`, otherwise absent. |
 | `hash` | Lowercase hex SHA-256 of the canonical plaintext bytes of the tree. |
-| `newEpoch` | Only on the first version of an epoch: `{enc, kdf, check}` as in meta (`kdf` and `check` only when encrypted), so the epoch's parameters travel with the chain. |
+| `newEpoch` | Only on the first version of an epoch: `{enc, kdf, check, profile}` as in meta (`kdf` and `check` only when encrypted, `profile` only when meta has it), so the epoch's parameters travel with the chain. |
 | `confirmed` | Only when the user approved a mass delete in this commit: the gids of the approved removal roots. |
 | `data` | The encoded tree. |
 
@@ -204,6 +205,12 @@ hash mismatch:
 - On any other epoch it re-GETs meta. It accepts the new epoch when meta names
   it, or when the snapshot carries `newEpoch` with that epoch, verifying
   `check` with the passphrase.
+- A client that already holds a base first compares `profile`, from the
+  snapshot's `newEpoch` or else from meta, with its own. A different one means
+  that the data was deleted and a profile started again under the same prefix:
+  the client stops and asks, because merging with its old base would read every
+  bookmark the new profile lacks as a deletion. When either side has no
+  `profile`, the client's own deviceId must be in `<P>devices` instead.
 - A change of `enc` or `kdf` on a profile this client has seen encrypted,
   including a switch to `"none"`, needs explicit user confirmation.
 - A `kdf.alg` other than `PBKDF2-SHA256`, or an `iter` below 100,000, is
@@ -234,6 +241,16 @@ client merged, means the database was flushed or swapped; the client stops and
 asks. Re-seeding runs an epoch change that starts numbering at `lastV+1`,
 after DELing `snap:<lastV-K+1>` to `snap:<lastV>` by version. A slot that
 still holds a foreign-epoch snapshot is foreign data under the commit rules.
+The re-seed is a new profile with a new `profile`: another device may have been
+ahead of the one that re-seeds, so it must not merge with its old base. It stops
+and asks, then joins as on a first sync. The re-seeding client saves the new id
+with `pendingCommit`, so it knows its own commit when the reply is lost.
+
+**Same version, other profile.** A profile started again can reach the version
+an old client holds. Before a client commits onto its own base (`H = lastV`),
+it GETs meta and compares `profile` as above when meta names another epoch. It
+does the same when the head is nil or below `lastV`, before it reports a flush
+or re-seeds, so that a re-seed never overwrites a newly started profile.
 
 ## Device entry
 
@@ -366,6 +383,9 @@ These apply to every client: the extension and any third-party writer alike.
 - **Join:** `GET <P>meta`. When absent, claim the prefix and create meta with
   `SET NX`; if that SET loses, GET meta again. Verify `check` when encrypted.
   Register in `<P>devices`.
+- A client that starts over (a first sync, or replacing one side) while the head is
+  nil never commits in a cached epoch that meta does not name. It joins again, so
+  that the profile has a meta and its encryption is respected.
 - Commit only at `Rv+1` onto the snapshot actually merged, with the
   transaction and settling rules above.
 - Never write meta except to create it or to record a won epoch change.

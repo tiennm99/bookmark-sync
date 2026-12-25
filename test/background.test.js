@@ -8,13 +8,16 @@ import { buildMeta, newEpochId } from '../src/core/codec.js';
 /* The engine is replaced: these tests cover the background wiring only. */
 const engine = vi.hoisted(() => ({
   run: /** @type {import('vitest').Mock} */ (null),
+  dropWritten: /** @type {import('vitest').Mock} */ (null),
   applying: false,
 }));
 vi.mock('../src/ext/engine.js', () => ({
   LOCK_NAME: 'bookmark-sync',
+  WRITTEN_AFTER_MS: 10_000,
   backupTree: async () => '[]',
   createEngine: () => ({
     run: (...args) => engine.run(...args),
+    dropWritten: (...args) => engine.dropWritten(...args),
     setApplying: (v) => void (engine.applying = v),
     isApplying: () => engine.applying,
   }),
@@ -82,6 +85,7 @@ function send(api, msg) {
 
 beforeEach(() => {
   engine.run = vi.fn(async () => ({ status: 'idle', v: 1, commands: 1 }));
+  engine.dropWritten = vi.fn(async () => {});
   engine.applying = false;
   vi.spyOn(Date, 'now').mockReturnValue(NOW);
 });
@@ -425,6 +429,38 @@ describe('registerListeners', () => {
       await send(api, { type: 'sync-now' });
       await send(api, { type: 'confirm-weaken' });
       expect(engine.run).toHaveBeenLastCalledWith('manual', { confirmWeaken: true });
+    });
+
+    it('every run, whatever its result, is followed by dropWritten once the browser has written', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const { api } = createExtension();
+        registerListeners(api);
+        await configure(api);
+        for (const status of ['pushed', 'idle', 'stopped']) {
+          engine.dropWritten.mockClear();
+          engine.run.mockResolvedValueOnce({ status, v: 1, commands: 1 });
+          await send(api, { type: 'sync-now' });
+          await vi.advanceTimersByTimeAsync(9_999);
+          expect(engine.dropWritten).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(engine.dropWritten).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejoin runs only while the server holds another profile', async () => {
+      const { api } = createExtension();
+      registerListeners(api);
+      await configure(api);
+      expect(await send(api, { type: 'rejoin' })).toEqual({ error: expect.stringMatching(/still holds/) });
+      expect(engine.run).not.toHaveBeenCalled();
+      engine.run.mockResolvedValueOnce({ status: 'stopped', stop: 'replaced', message: 'replaced', commands: 3 });
+      await send(api, { type: 'sync-now' });
+      await send(api, { type: 'rejoin' });
+      expect(engine.run).toHaveBeenLastCalledWith('rejoin', undefined);
     });
 
     it('delete-stale refuses after a flush, when the numbers may name another profile\'s snapshots', async () => {
