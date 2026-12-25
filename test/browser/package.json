@@ -1,0 +1,10 @@
+{
+  "name": "bookmark-sync-browser-tests",
+  "description": "Drives the built extension in real Chromium and Firefox inside a container.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "^26.3.0"
+  }
+}

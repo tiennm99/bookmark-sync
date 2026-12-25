@@ -1,0 +1,7 @@
+# Only what the image needs: nothing else in the checkout, secrets included, reaches the build.
+*
+!package.json
+!scripts/build.js
+!src
+!ui
+!test/browser/package.json
