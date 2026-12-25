@@ -4,4 +4,5 @@
 !scripts/build.js
 !src
 !ui
+!icons
 !test/browser/package.json

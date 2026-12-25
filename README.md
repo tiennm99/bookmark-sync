@@ -75,12 +75,15 @@ REST URL, passphrase or a backup file, which holds all your bookmarks.
 
 ## Documentation
 
+These pages are also on the [project site](https://tiennm99.github.io/bookmark-sync/).
+
 - [Access control](docs/access-control.md): ACL users for Upstash and
   self-hosted Redis, read-only viewers, nested prefixes.
 - [Limits](docs/limits.md): command and bandwidth budget.
 - [Data format](docs/data-format.md): the public storage format, for other
   clients.
 - [Known issues](docs/known-issues.md)
+- [Privacy policy](docs/privacy.md) and [terms of use](docs/terms.md)
 - [Development](docs/development.md): build, test, load unpacked.
 
 ## License

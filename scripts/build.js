@@ -1,6 +1,6 @@
 /**
  * Builds the unpacked extension into dist/chrome and dist/firefox: copies
- * src/ and ui/ and writes a per-browser manifest.json.
+ * src/, ui/ and the icons and writes a per-browser manifest.json.
  * Usage: node scripts/build.js [chrome|firefox]...  (no argument builds both)
  */
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -23,6 +23,9 @@ const FIREFOX_MIN_VERSION = '140.0';
 
 const BACKGROUND = 'src/ext/background.js';
 
+/** Drawn from icons/icon.svg, and icons/icon-small.svg for 16 and 32 pixels. */
+const ICONS = Object.fromEntries([16, 32, 48, 128].map((size) => [size, `icons/icon-${size}.png`]));
+
 /**
  * Manifest keys shared by both browsers.
  * @returns {Record<string, unknown>}
@@ -34,9 +37,10 @@ function baseManifest() {
     version: pkg.version,
     description: pkg.description,
     homepage_url: pkg.homepage,
+    icons: ICONS,
     permissions: ['bookmarks', 'alarms', 'storage', 'unlimitedStorage', 'notifications', 'idle'],
     optional_host_permissions: ['https://*/*'],
-    action: { default_title: 'bookmark-sync', default_popup: 'ui/popup.html' },
+    action: { default_title: 'bookmark-sync', default_popup: 'ui/popup.html', default_icon: ICONS },
     options_ui: { page: 'ui/options.html', open_in_tab: true },
   };
 }
@@ -72,6 +76,7 @@ async function build(target) {
   for (const dir of ['src', 'ui']) {
     await cp(path.join(root, dir), path.join(out, dir), { recursive: true });
   }
+  for (const icon of Object.values(ICONS)) await cp(path.join(root, icon), path.join(out, icon));
   const manifest = MANIFESTS[target]();
   await writeFile(path.join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`built dist/${target}`);

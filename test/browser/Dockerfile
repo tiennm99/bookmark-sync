@@ -6,6 +6,7 @@ COPY package.json ./
 COPY scripts/build.js scripts/
 COPY src src
 COPY ui ui
+COPY icons icons
 RUN npm run build
 
 FROM node:24-trixie-slim

@@ -18,7 +18,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file) => readFileSync(path.join(root, file), 'utf8');
 
 const DOCS = ['README.md', 'docs/data-format.md', 'docs/access-control.md', 'docs/limits.md',
-  'docs/known-issues.md', 'docs/development.md'];
+  'docs/known-issues.md', 'docs/development.md',
+  'docs/index.md', 'docs/setup.md', 'docs/privacy.md', 'docs/terms.md'];
 const fixture = (name) => readFileSync(path.join(root, 'test/fixtures/format', name), 'utf8');
 const PARAMS = JSON.parse(fixture('params.json'));
 const PASSPHRASE = PARAMS.passphrase;
@@ -413,7 +414,7 @@ describe('all docs', () => {
     it(`${file}: no personal details, real hosts or secrets`, () => {
       expect(text).not.toMatch(/\/home\/|\/Users\/|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[\w.]+/);
       for (const [, host] of text.matchAll(/https?:\/\/([^/\s)`'"]+)/g)) {
-        expect(host, file).toMatch(/^(<[a-z]+>\.(upstash\.io|example\.com)|example\.(com|org|net)|upstash\.com|console\.upstash\.com|github\.com)$/);
+        expect(host, file).toMatch(/^(<[a-z]+>\.(upstash\.io|example\.com)|example\.(com|org|net)|upstash\.com|console\.upstash\.com|github\.com|tiennm99\.github\.io)$/);
       }
       // Long opaque strings outside examples would look like real tokens.
       expect(prose(text)).not.toMatch(/[A-Za-z0-9+/_=-]{32,}/);

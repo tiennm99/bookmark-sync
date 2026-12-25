@@ -1,6 +1,6 @@
 {
   "name": "bookmark-sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Browser extension that syncs bookmarks to a Redis you bring: Upstash over REST, or Redis/Valkey behind serverless-redis-http.",
   "homepage": "https://github.com/tiennm99/bookmark-sync",
   "bugs": "https://github.com/tiennm99/bookmark-sync/issues",

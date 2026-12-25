@@ -1,0 +1,16 @@
+# GitHub Pages site, built by GitHub from this folder.
+title: bookmark-sync
+description: Sync your bookmarks between Chrome and Firefox through a Redis database that you own.
+baseurl: /bookmark-sync
+repo_url: https://github.com/tiennm99/bookmark-sync
+nav:
+  - { title: Home, url: / }
+  - { title: Setup, url: /setup.html }
+  - { title: Access control, url: /access-control.html }
+  - { title: Limits, url: /limits.html }
+  - { title: Known issues, url: /known-issues.html }
+  - { title: Privacy, url: /privacy.html }
+  - { title: Terms, url: /terms.html }
+defaults:
+  - scope: { path: "" }
+    values: { layout: default }
