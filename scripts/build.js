@@ -58,7 +58,9 @@ const MANIFESTS = {
       gecko: {
         id: 'bookmark-sync@redisusers',
         strict_min_version: FIREFOX_MIN_VERSION,
-        data_collection_permissions: { required: ['none'] },
+        // What leaves the browser, though only for the user's own database: Mozilla's
+        // policy counts any data handled outside the browser. Firefox shows it at install.
+        data_collection_permissions: { required: ['bookmarksInfo', 'authenticationInfo'] },
       },
     },
   }),
