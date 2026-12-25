@@ -20,6 +20,24 @@ export default async function smoke(h) {
   const chromium = await h.step('start Chromium', () => h.launch('chromium'));
   const firefox = await h.step('start Firefox', () => h.launch('firefox'));
 
+  await h.step('both show the homepage and how to report a problem', async () => {
+    for (const d of [chromium, firefox]) {
+      const page = await d.page.evaluate(() => ({
+        manifest: (globalThis.browser ?? globalThis.chrome).runtime.getManifest(),
+        links: [...document.querySelectorAll('section[aria-labelledby="help-h"] a')].map((a) => a.href),
+      }));
+      const home = page.manifest.homepage_url;
+      assert.equal(home, 'https://github.com/tiennm99/bookmark-sync');
+      assert.equal(page.links[0], home);
+      const report = new URL(page.links.at(-1));
+      assert.ok(report.href.startsWith(`${home}/issues/new?`));
+      assert.equal(report.searchParams.get('version'), page.manifest.version);
+      assert.match(report.searchParams.get('browser'), d.kind === 'firefox' ? /Firefox/ : /Chrome/);
+      await d.page.evaluate(() => document.getElementById('help-h').scrollIntoView());
+      await h.screenshot(d, 'help');
+    }
+  });
+
   await h.step('Chromium: connect through the options page', async () => {
     const saved = await chromium.configure({ prefix, deviceName: 'smoke-chromium', pollMinutes: 15 });
     assert.equal(saved.message, 'Saved.');

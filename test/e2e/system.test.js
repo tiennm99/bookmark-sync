@@ -49,6 +49,7 @@ function createExtensionApi(mode = 'chrome') {
         listener(JSON.parse(JSON.stringify(msg)), {}, (reply) => resolve(reply === undefined ? undefined : JSON.parse(JSON.stringify(reply))));
       }),
       openOptionsPage: async () => {},
+      getManifest: () => ({ version: '1.2.3' }),
     },
     alarms: {
       map: alarms,

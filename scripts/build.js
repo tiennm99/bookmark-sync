@@ -33,6 +33,7 @@ function baseManifest() {
     name: 'bookmark-sync',
     version: pkg.version,
     description: pkg.description,
+    homepage_url: pkg.homepage,
     permissions: ['bookmarks', 'alarms', 'storage', 'unlimitedStorage', 'notifications', 'idle'],
     optional_host_permissions: ['https://*/*'],
     action: { default_title: 'bookmark-sync', default_popup: 'ui/popup.html' },

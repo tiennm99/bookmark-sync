@@ -65,6 +65,14 @@ extension uses about 4% of Upstash's free monthly commands and 7% of its
 bandwidth. Bandwidth is the limit that binds first. The formula and more
 examples are in [docs/limits.md](docs/limits.md).
 
+## Report a problem
+
+Check the [known issues](docs/known-issues.md) first, then
+[open an issue](https://github.com/tiennm99/bookmark-sync/issues/new?template=bug_report.yml).
+The options page has the same link under **Help**, with your extension and
+browser version filled in. Issues are public: never include your REST token,
+REST URL, passphrase or a backup file, which holds all your bookmarks.
+
 ## Documentation
 
 - [Access control](docs/access-control.md): ACL users for Upstash and

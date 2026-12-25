@@ -43,7 +43,9 @@ import { loadSettings, saveSettings } from '../src/ext/store.js';
  */
 
 const DEFAULT_ACL_USER = 'bookmark-sync';
-const ACCESS_DOC_URL = 'https://github.com/tiennm99/bookmark-sync/blob/main/docs/access-control.md';
+const HOME_URL = 'https://github.com/tiennm99/bookmark-sync';
+const ACCESS_DOC_URL = `${HOME_URL}/blob/main/docs/access-control.md`;
+const KNOWN_ISSUES_URL = `${HOME_URL}/blob/main/docs/known-issues.md`;
 const POLL_MIN = 1;
 const POLL_MAX = 15;
 
@@ -611,6 +613,24 @@ export async function renderOptions(root) {
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
+  // --- Help ----------------------------------------------------------------------
+  const { version } = api.runtime.getManifest();
+  const reportUrl = `${HOME_URL}/issues/new?${new URLSearchParams({
+    template: 'bug_report.yml', version, browser: globalThis.navigator?.userAgent ?? '',
+  })}`;
+  const link = (/** @type {string} */ href, /** @type {string} */ text) =>
+    h('a', { href, target: '_blank', rel: 'noopener noreferrer', text });
+  const helpSection = h('section', { 'aria-labelledby': 'help-h' },
+    h('h2', { id: 'help-h', text: 'Help' }),
+    h('p', null, `Version ${version}. `, link(HOME_URL, 'Homepage and guide on GitHub')),
+    h('p', { text: 'If something does not work:' }),
+    h('ol', null,
+      h('li', null, 'Look for it in the ', link(KNOWN_ISSUES_URL, 'known issues'), ' and the ', link(`${HOME_URL}/issues`, 'reported issues'), '.'),
+      h('li', null, 'If it is not there, ', link(reportUrl, 'report a problem'),
+        '. You need a GitHub account. The form opens with your extension and browser version filled in; no issue is created until you submit it.'),
+      h('li', { text: 'Say what you did, what happened, and what Status above shows.' })),
+    h('p', { class: 'warning', text: 'Issues are public. Never include your REST token, REST URL, passphrase or a backup file, which holds all your bookmarks.' }));
+
   // --- Status refresh ------------------------------------------------------------
   /** Re-reads the status and redraws the parts that depend on it. */
   async function refreshStatus() {
@@ -766,7 +786,7 @@ export async function renderOptions(root) {
     h('h1', { text: 'bookmark-sync' }),
     alertBox, notice,
     statusSection, reviewSection, connectionSection, accessSection,
-    encryptionSection, rootSection, devicesSection, conflictSection, backupSection);
+    encryptionSection, rootSection, devicesSection, conflictSection, backupSection, helpSection);
   onPrefixInput();
   await Promise.all([refreshStatus(), refreshDevices()]);
 }

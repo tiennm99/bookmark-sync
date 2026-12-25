@@ -1,8 +1,10 @@
 # Known issues and open questions
 
-Entries under Upstash, Browsers, Data size and Web app are not yet checked
-against real services or browsers; each says what depends on it. The
-serverless-redis-http entries were checked against SRH in front of Valkey 9 by
+The extension is tested in Chromium and Firefox on Linux against a real Upstash
+database (see [development.md](development.md#tests-in-real-browsers)). Google
+Chrome itself, other Chromium-based browsers, Windows and macOS are not tested
+yet. Entries under Browsers and Data size are open questions; each says what
+depends on it. The serverless-redis-http entries were checked against SRH in front of Valkey 9 by
 the live test (`npm run test:live`, see [development.md](development.md#tests-against-a-real-redis)).
 
 ## Upstash
@@ -11,14 +13,37 @@ the live test (`npm run test:live`, see [development.md](development.md#tests-ag
   bills `MULTI` and `EXEC` as commands inside `/multi-exec`, or whether a
   pipeline is billed per command. [limits.md](limits.md) shows both cases, the
   second in brackets.
-- **ACL rules inside pipelines and transactions.** Upstash's docs say only that
-  an ACL user's REST token has that user's permissions. Whether the rules are
-  enforced on every command inside `/pipeline` and `/multi-exec`, and whether
-  ACL users are available on the free plan, is to be checked against a real
-  database before release. See [access-control.md](access-control.md).
+- **A denied command inside a transaction.** Upstash applies the ACL rules to
+  every command. In `/pipeline`, a denied command is a `NOPERM` reply and sync
+  stops with its name. In `/multi-exec`, a denied key discards the transaction,
+  but a denied command is dropped without an error and the others run. If the
+  ACL user lacks one of the write commands, sync can then pause as after a
+  temporary error, or stay blocked. A user made with the commands in
+  [access-control.md](access-control.md#upstash) is not affected.
+- **ACL users on the free plan.** Whether every plan offers them is not
+  confirmed.
 - **Response-size limit.** Upstash documents a 10 MB request limit but no
-  response limit. This decides when splitting snapshots per root becomes
-  necessary rather than optional.
+  response limit. In a test, `/multi-exec` refused replies over 10 MiB, and
+  `/pipeline` returned 12 MB. This decides when splitting snapshots per root
+  becomes necessary rather than optional.
+
+## Encryption
+
+- **"Re-encrypt from here" is refused.** When another device turned encryption
+  off, the options page offers to accept that or to re-encrypt from this
+  device, but the second is refused. Accept the change first, then encrypt
+  again.
+- **The offer to delete old copies.** After encryption is turned on, the page
+  offers to delete the older plain-text copies. "Replace remote with local"
+  makes that offer disappear while the copies are still on the server, so
+  delete them first. The number of copies shown can be too high.
+
+## Bookmarks
+
+- **Order while a folder is filling.** Adding a bookmark to a folder while a
+  sync is filling it can move one of the synced bookmarks to the end.
+- **Titles over 4,096 characters.** Firefox cuts them, and the cut title then
+  syncs to the other devices.
 
 ## Restarted profiles
 
@@ -107,6 +132,5 @@ the live test (`npm run test:live`, see [development.md](development.md#tests-ag
 ## Web app
 
 - **CORS.** A static web app on another origin needs the REST endpoint to send
-  CORS headers. Whether Upstash's REST API sends them is not confirmed; SRH
-  does not (see above). The extension is not affected: it uses host
+  CORS headers. Upstash's REST API sends them; SRH does not (see above). The extension is not affected: it uses host
   permissions.

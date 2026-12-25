@@ -91,6 +91,24 @@ those keys at the end. It checks the wire shapes, the ACL allowlist (`NOPERM`
 for a command or key outside it), the commit protocol between 2 devices and
 a 1 MB snapshot. `npm test` skips it.
 
+## Tests in real browsers
+
+`test/browser/` runs the unmodified build in Chromium and Firefox inside
+Docker, against a live endpoint such as an Upstash database:
+
+```sh
+BSYNC_LIVE_URL=... BSYNC_LIVE_TOKEN=... BSYNC_LIVE_PREFIX=bsync-test: \
+  node test/browser/run.js --build smoke
+```
+
+The token must belong to an ACL user limited to that prefix. Pass `--build`
+after a change to the extension. The scenarios are the files in
+`test/browser/scenarios/`; each uses its own nested prefix and deletes its keys
+at the end. These fail on purpose, because they show a bug listed in
+[known-issues.md](known-issues.md): `encryption-reencrypt`,
+`encryption-offer-lost`, `encryption-stale-count`, `safety-limits` and
+`two-way-insert-during-pull`.
+
 ## CI
 
 GitHub Actions runs `npm ci`, `npm run lint`, `npm test` and `npm run build`

@@ -1,0 +1,48 @@
+name: Report a problem
+description: Something in bookmark-sync does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not paste your REST token, REST URL or passphrase, and do not attach a backup file: it holds all your bookmarks.
+  - type: input
+    id: version
+    attributes:
+      label: Extension version
+      description: Shown on the options page, under Help.
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser, its version and the operating system
+      placeholder: Chrome 156 on Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - Upstash
+        - Redis or Valkey behind serverless-redis-http
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How many devices sync, what you did on each, and in which order.
+  - type: textarea
+    id: status
+    attributes:
+      label: Status text
+      description: The text under Status on the options page. Remove anything private.

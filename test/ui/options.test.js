@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { byId, button, createRoot, findAll, flush, hasButton, isShown, makeEvent, type } from './fake-dom.js';
 import { createFakeExt, statusReply } from './fake-ext.js';
@@ -102,7 +103,7 @@ describe('aclCommands', () => {
 describe('renderOptions', () => {
   it('renders every section with the saved settings and the ACL for the prefix', async () => {
     const root = await render();
-    for (const id of ['status-h', 'review-h', 'conn-h', 'acl-h', 'enc-h', 'roots-h', 'dev-h', 'conf-h', 'backup-h']) {
+    for (const id of ['status-h', 'review-h', 'conn-h', 'acl-h', 'enc-h', 'roots-h', 'dev-h', 'conf-h', 'backup-h', 'help-h']) {
       expect(byId(root, id).tagName).toBe('H2');
     }
     expect(input(root, 'endpoint').value).toBe('https://example-db.upstash.io');
@@ -115,6 +116,22 @@ describe('renderOptions', () => {
     expect(section(root, 'review-h').hidden).toBe(true);
     expect(statusText(root)).toBe('Up to date.');
     expect(section(root, 'status-h').textContent).toContain('Synced version: 7');
+  });
+
+  it('links the homepage and explains how to report a problem', async () => {
+    const help = section(await render(), 'help-h');
+    const hrefs = findAll(help, (el) => el.tagName === 'A').map((el) => el.getAttribute('href'));
+    expect(hrefs[0]).toBe('https://github.com/tiennm99/bookmark-sync');
+    expect(help.textContent).toContain('Version 1.2.3');
+    expect(help.textContent).toMatch(/Never include your REST token/);
+    const report = new URL(hrefs.at(-1));
+    expect(report.pathname).toBe('/tiennm99/bookmark-sync/issues/new');
+    // The form must exist with the fields that the link fills in, and nothing else goes into the link.
+    const { template, ...filled } = Object.fromEntries(report.searchParams);
+    const form = readFileSync(new URL(`../../.github/ISSUE_TEMPLATE/${template}`, import.meta.url), 'utf8');
+    expect(Object.keys(filled)).toEqual(['version', 'browser']);
+    for (const field of Object.keys(filled)) expect(form).toContain(`id: ${field}\n`);
+    expect(filled.version).toBe('1.2.3');
   });
 
   it('labels every input', async () => {

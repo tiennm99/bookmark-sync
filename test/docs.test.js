@@ -41,8 +41,9 @@ function marked(text, kind, name) {
   return m[1];
 }
 
-// Removes fenced code blocks and UUIDs, so prose checks skip examples.
+// Removes fenced code blocks, UUIDs and links into this repo, so prose checks skip them.
 const prose = (text) => text.replace(/```[\s\S]*?```/g, '')
+  .replace(/https:\/\/github\.com\/tiennm99\/bookmark-sync\/[a-z/]*/g, '')
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>');
 
 const STRICT_B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;

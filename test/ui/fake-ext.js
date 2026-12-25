@@ -8,6 +8,7 @@ export function createFakeExt({ handlers = {}, grant = true } = {}) {
   const api = {
     runtime: {
       id: 'test-extension',
+      getManifest: () => ({ version: '1.2.3' }),
       sendMessage: vi.fn(async (message) => {
         sent.push(message);
         const handler = handlers[message.type];
