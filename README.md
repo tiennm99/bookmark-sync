@@ -10,18 +10,14 @@ unreadable to the database.
 
 ## Quick start
 
-1. **Install.** Build the extension and load it unpacked (Node.js 22+):
+1. **Install** the extension from the store:
 
-   ```sh
-   git clone https://github.com/tiennm99/bookmark-sync.git
-   cd bookmark-sync
-   npm ci
-   npm run build
-   ```
+   - Chrome and other Chromium-based browsers:
+     [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
+   - Firefox 140 or later:
+     [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync1/)
 
-   Load `dist/chrome` from `chrome://extensions` (Developer mode, **Load
-   unpacked**), or `dist/firefox/manifest.json` from
-   `about:debugging#/runtime/this-firefox`. Details:
+   To build it from source instead, see
    [docs/development.md](docs/development.md#load-the-unpacked-extension).
 
 2. **Create an Upstash database.** In the [Upstash console](https://console.upstash.com),

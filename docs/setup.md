@@ -5,8 +5,10 @@ The extension also saves its own backup before the first sync.
 
 ## 1. Install the extension
 
-Follow the install steps of the
-[latest release](https://github.com/tiennm99/bookmark-sync/releases/latest).
+- **Chrome and other Chromium-based browsers:** install it from the
+  [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn).
+- **Firefox 140 or later:** install it from
+  [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync1/).
 
 ## 2. Create a database
 

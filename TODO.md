@@ -2,9 +2,6 @@
 
 High-priority tasks only. Candidates are in `BACKLOG.md`.
 
-- Follow the reviews of 0.1.1 on the Chrome Web Store and Firefox Add-ons.
-  Once approved, put the store links in the README, `docs/index.md` and
-  `docs/setup.md` in place of the manual install steps.
 - Publish it on Microsoft Edge Add-ons:
   - Register a free individual developer account at
     <https://partner.microsoft.com/dashboard/microsoftedge>. The country and the

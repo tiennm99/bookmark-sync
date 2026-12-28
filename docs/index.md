@@ -4,8 +4,10 @@ bookmark-sync is a free extension for Chrome and Firefox. It keeps your
 bookmarks in sync between browsers and computers through a Redis database that
 you own. There is no account with us and no server of ours.
 
-**[Set it up](setup.md)** in a few minutes, or
-[get the latest version](https://github.com/tiennm99/bookmark-sync/releases/latest).
+**Install it** from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
+or [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync1/),
+then **[set it up](setup.md)** in a few minutes.
 
 ## What it does
 
