@@ -45,6 +45,8 @@ function marked(text, kind, name) {
 // Removes fenced code blocks, UUIDs and links into this repo, so prose checks skip them.
 const prose = (text) => text.replace(/```[\s\S]*?```/g, '')
   .replace(/https:\/\/github\.com\/tiennm99\/bookmark-sync\/[a-z/]*/g, '')
+  .replaceAll('https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn', '')
+  .replaceAll('https://addons.mozilla.org/firefox/addon/bookmark-sync1/', '')
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>');
 
 const STRICT_B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -414,7 +416,7 @@ describe('all docs', () => {
     it(`${file}: no personal details, real hosts or secrets`, () => {
       expect(text).not.toMatch(/\/home\/|\/Users\/|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[\w.]+/);
       for (const [, host] of text.matchAll(/https?:\/\/([^/\s)`'"]+)/g)) {
-        expect(host, file).toMatch(/^(<[a-z]+>\.(upstash\.io|example\.com)|example\.(com|org|net)|upstash\.com|console\.upstash\.com|github\.com|tiennm99\.github\.io)$/);
+        expect(host, file).toMatch(/^(<[a-z]+>\.(upstash\.io|example\.com)|example\.(com|org|net)|upstash\.com|console\.upstash\.com|github\.com|chromewebstore\.google\.com|addons\.mozilla\.org|tiennm99\.github\.io)$/);
       }
       // Long opaque strings outside examples would look like real tokens.
       expect(prose(text)).not.toMatch(/[A-Za-z0-9+/_=-]{32,}/);
