@@ -48,6 +48,14 @@ const alertText = (root) => findAll(root, (el) => el.getAttribute('role') === 'a
 const noticeText = (root) => findAll(root, (el) => el.getAttribute('class') === 'notice')[0].textContent;
 const section = (root, headingId) => findAll(root, (el) => el.tagName === 'SECTION' && el.getAttribute('aria-labelledby') === headingId)[0];
 
+const keydown = (key) => ({ ...makeEvent('keydown'), key });
+// The confirmation that holds the button `yes`.
+const panelOf = (root, yes) => button(root, yes).parentNode.parentNode;
+const messageState = (root) => findAll(root, (el) => el.getAttribute('class') === 'messages')[0].getAttribute('data-state');
+const regionOf = (root, role) => findAll(root, (el) => el.getAttribute('role') === role)[0];
+const progressText = (root) => findAll(root, (el) => el.getAttribute('class') === 'progress')[0].textContent;
+const focusOf = (root) => root.ownerDocument.activeElement;
+
 let ext;
 async function render(handlers = {}, opts = {}) {
   ext = createFakeExt({
@@ -279,8 +287,9 @@ describe('renderOptions', () => {
     it.each(STOP_REASONS)('explains the stop reason %s', async (stop) => {
       const root = await render({ status: statusReply({ last: { status: 'stopped', stop, message: 'detail from the session', commands: 2 } }) });
       const text = statusText(root);
-      expect(text.startsWith('Sync stopped: ')).toBe(true);
-      expect(text.length).toBeGreaterThan('Sync stopped: '.length + stop.length + 10);
+      const lead = ['backoff', 'needs-confirm'].includes(stop) ? 'Sync paused: ' : 'Sync stopped: ';
+      expect(text.startsWith(lead)).toBe(true);
+      expect(text.length).toBeGreaterThan(lead.length + stop.length + 10);
       expect(section(root, 'status-h').textContent).toContain('detail from the session');
     });
 
@@ -323,9 +332,19 @@ describe('renderOptions', () => {
 
     it('re-seeds an encrypted profile only with a passphrase, or through its own plain-text confirmation', async () => {
       const root = await render({ status: statusReply({ encrypted: true, last: { status: 'stopped', stop: 'flushed', commands: 1 } }) });
-      await confirm(root, 'Re-seed the server from this device', 'Yes, re-seed');
+      const passphrase = input(root, 'passphrase');
+      button(root, 'Re-seed the server from this device').click();
+      expect(hasButton(root, 'Yes, re-seed')).toBe(false);
+      expect(passphrase.getAttribute('aria-invalid')).toBe('true');
+      expect(messageOf(root, passphrase).textContent).toBe('Enter the passphrase, then press Re-seed again.');
+      expect(root.ownerDocument.activeElement).toBe(passphrase);
+      // Emptied while the confirmation was open.
+      passphrase.value = 'correct horse';
+      button(root, 'Re-seed the server from this device').click();
+      passphrase.value = '';
+      button(root, 'Yes, re-seed').click();
+      await flush();
       expect(ext.sentTypes()).not.toContain('epoch-change');
-      expect(input(root, 'passphrase').getAttribute('aria-invalid')).toBe('true');
       await confirm(root, 'Re-seed without encryption', 'Yes, store them in plain text');
       expect(ext.sent).toContainEqual({ type: 'epoch-change', enc: 'none', reseed: true, allowWeaken: true });
     });
@@ -333,6 +352,92 @@ describe('renderOptions', () => {
     it('waits for an explicit first sync and says how to choose encryption', async () => {
       const root = await render({ status: statusReply({ started: false, encrypted: null, last: null, lastV: 0 }) });
       expect(statusText(root)).toMatch(/Waiting for the first sync.*Unlock/);
+    });
+
+    it.each([
+      ['auth', { stop: 'auth' }, ['Check the token', 'Save']],
+      ['backoff', { stop: 'backoff' }, ['Enter passphrase', 'Unlock']],
+      ['no reason', { message: 'injected failure' }, ['Enter passphrase', 'Unlock']],
+    ])('keeps the first-sync choice after a failed attempt: %s', async (_name, last, primary) => {
+      const root = await render({
+        status: statusReply({ started: false, encrypted: null, lastV: 0, last: { status: 'stopped', commands: 1, ...last }, backoffUntil: Date.now() + 60_000 }),
+      });
+      const text = section(root, 'status-h').textContent;
+      expect(statusText(root)).toMatch(/^Sync stopped/);
+      expect(text).toContain('Sync now stores your bookmarks in plain text.');
+      expect(hasButton(root, 'Enter passphrase')).toBe(true);
+      // Nothing retries before the first sync.
+      expect(text).not.toMatch(/do not need to do anything|tries again at/);
+      expect(section(root, 'enc-h').textContent).toContain('Enter a passphrase and press Unlock to start with encryption.');
+      for (const label of ['Encrypt with this passphrase', 'Turn encryption off']) expect(hasButton(root, label)).toBe(false);
+      const filled = findAll(root, (el) => el.tagName === 'BUTTON' && el.getAttribute('class') === 'primary' && isShown(el));
+      expect(filled.map((el) => el.textContent)).toEqual(primary);
+    });
+
+    it('does not offer plain text when the profile to join is encrypted', async () => {
+      const root = await render({
+        status: statusReply({ started: false, encrypted: null, lastV: 0, last: { status: 'stopped', stop: 'needs-passphrase', commands: 1 } }),
+      });
+      expect(section(root, 'status-h').textContent).not.toContain('plain text');
+      expect(hasButton(root, 'Enter passphrase')).toBe(true);
+    });
+
+    it('reports a failed first run without promising a retry', async () => {
+      let ran = false;
+      const last = { status: 'stopped', stop: 'backoff', commands: 1 };
+      const root = await render({
+        'status': () => statusReply({ started: false, encrypted: null, lastV: 0, last: ran ? last : null }),
+        'set-passphrase': () => {
+          ran = true;
+          return { ...last, encrypted: false };
+        },
+      });
+      input(root, 'passphrase').value = 'correct horse';
+      button(root, 'Unlock').click();
+      await flush();
+      expect(alertText(root)).toMatch(/^Sync stopped: .*not retried by itself/);
+    });
+
+    it('leads back to the first sync after the token is corrected', async () => {
+      const root = await render({
+        status: () => statusReply({ started: false, encrypted: null, lastV: 0, last: { status: 'stopped', stop: 'auth', commands: 1 } }),
+      });
+      const filled = () => findAll(root, (el) => el.tagName === 'BUTTON' && el.getAttribute('class') === 'primary' && isShown(el))
+        .map((el) => el.textContent);
+      expect(filled()).toEqual(['Check the token', 'Save']);
+      type(input(root, 'token'), 'another-token-not-real');
+      findAll(root, (el) => el.tagName === 'FORM')[0].dispatchEvent(makeEvent('submit'));
+      await flush();
+      expect(noticeText(root)).toBe('Saved. Enter the passphrase and press Unlock to try again.');
+      expect(filled()).toEqual(['Enter passphrase', 'Unlock']);
+      // The same failure again leads back to the token.
+      input(root, 'passphrase').value = 'correct horse';
+      button(root, 'Unlock').click();
+      await flush();
+      expect(filled()).toEqual(['Check the token', 'Save']);
+    });
+
+    it('announces a changed status, and not an unchanged one', async () => {
+      let reply = statusReply();
+      const root = await render({ status: () => reply });
+      const live = findAll(root, (el) => el.getAttribute('class') === 'status-text')[0];
+      expect(live.getAttribute('aria-live')).toBe('polite');
+      const [shown] = live.childNodes;
+      reply = statusReply({ lastV: 8 });
+      button(root, 'Refresh').click();
+      await flush();
+      expect(section(root, 'status-h').textContent).toContain('Synced version: 8');
+      expect(live.childNodes[0]).toBe(shown);
+      reply = statusReply({ last: { status: 'stopped', stop: 'auth', commands: 1 } });
+      button(root, 'Refresh').click();
+      await flush();
+      expect(live.textContent).toMatch(/^Sync stopped: The endpoint rejected the token/);
+    });
+
+    it('offers no encryption change that would be refused on epoch-confirm', async () => {
+      const root = await render({ status: statusReply({ encrypted: true, last: { status: 'stopped', stop: 'epoch-confirm', commands: 1 } }) });
+      expect(hasButton(root, 'Encrypt with this passphrase')).toBe(false);
+      expect(hasButton(root, 'Unlock')).toBe(true);
     });
 
     it('offers to delete the old snapshots left by an encryption change', async () => {
@@ -376,7 +481,7 @@ describe('renderOptions', () => {
 
     it('shows the backoff and syncs on demand', async () => {
       const root = await render({ status: statusReply({ backoffUntil: Date.now() + 60_000 }) });
-      expect(section(root, 'status-h').textContent).toContain('Paused after errors until');
+      expect(section(root, 'status-h').textContent).toMatch(/Sync tries again at \d/);
       button(root, 'Sync now').click();
       await flush();
       expect(ext.sentTypes().filter((t) => t === 'sync-now')).toHaveLength(1);
@@ -412,12 +517,29 @@ describe('renderOptions', () => {
       const items = findAll(review, (el) => el.tagName === 'LI');
       expect(items).toHaveLength(2);
       expect(items[0].textContent).toContain('Folder: <img src=x onerror=alert(1)>');
-      expect(items[0].textContent).toContain('120 item(s)');
-      expect(items[0].textContent).toContain('deleted on this device');
+      expect(items[0].textContent).toContain('and 119 items inside');
       expect(items[1].textContent).toContain('javascript:alert(1)');
-      expect(items[1].textContent).toContain('deleted from the server');
+      const groups = findAll(review, (el) => el.getAttribute('class') === 'review-list')[0].children;
+      expect(groups.map((el) => [el.tagName, el.textContent.includes('Docs')])).toEqual([['H3', false], ['UL', false], ['H3', false], ['UL', true]]);
+      expect([groups[0].textContent, groups[2].textContent]).toEqual(['On this device (120)', 'From the server (1)']);
       expect(findAll(review, (el) => el.tagName === 'A')).toEqual([]);
-      expect(section(root, 'status-h').textContent).toContain('2 deletion(s) wait for review');
+      expect(review.textContent).toContain('This would delete 121 items: 120 on this device, 1 from the server. Nothing is deleted while you decide.');
+    });
+
+    it('says what each choice does to each side', async () => {
+      const root = await render({ status: statusReply({ needsConfirm }) });
+      let text = section(root, 'review-h').textContent;
+      expect(text).toContain('Neither replace keeps both groups. Download a backup first.');
+      expect(text).toContain('Brings back the 1 item listed under "From the server".');
+      expect(text).toContain('The 120 items listed under "On this device" are still deleted here.');
+      expect(text).toContain('Keeps the 120 items listed under "On this device".');
+      expect(text).toContain('The 1 item listed under "From the server" is still deleted everywhere.');
+
+      text = section(await render({ status: statusReply({ needsConfirm: [needsConfirm[0]] }) }), 'review-h').textContent;
+      expect(text).toContain('This would delete 120 items: 120 on this device.');
+      expect(text).toContain('are still deleted here.');
+      expect(text).not.toContain('From the server');
+      expect(text).not.toContain('Neither replace');
     });
 
     it('approves only after the second click', async () => {
@@ -453,17 +575,22 @@ describe('renderOptions', () => {
 
     it('asks for a passphrase instead of sending an empty one', async () => {
       const root = await render();
-      button(root, 'Unlock').click();
-      await confirm(root, 'Encrypt with this passphrase', 'Yes, encrypt');
+      const field = input(root, 'passphrase');
+      for (const label of ['Unlock', 'Encrypt with this passphrase']) {
+        button(root, 'Refresh').focus();
+        button(root, label).click();
+        await flush();
+        expect(focusOf(root)).toBe(field);
+      }
+      expect(hasButton(root, 'Yes, encrypt')).toBe(false);
       expect(ext.sentTypes()).not.toContain('set-passphrase');
       expect(ext.sentTypes()).not.toContain('epoch-change');
-      const field = input(root, 'passphrase');
       expect(field.getAttribute('aria-invalid')).toBe('true');
       expect(messageOf(root, field).textContent).toBe('Enter the passphrase.');
     });
 
     it('turns encryption on and off through confirmed epoch changes', async () => {
-      const root = await render();
+      const root = await render({ status: statusReply({ encrypted: true }) });
       input(root, 'passphrase').value = 'correct horse';
       await confirm(root, 'Encrypt with this passphrase', 'Yes, encrypt');
       await confirm(root, 'Turn encryption off', 'Yes, turn it off');
@@ -498,14 +625,58 @@ describe('renderOptions', () => {
     });
   });
 
-  it('picks the root set', async () => {
-    store.settings = configured({ rootSet: 'account' });
-    const root = await render();
-    const radios = findAll(section(root, 'roots-h'), (el) => el.getAttribute('type') === 'radio');
-    expect(radios.map((r) => [r.value, r.checked])).toEqual([['local', false], ['account', true]]);
-    radios[0].dispatchEvent(makeEvent('change'));
-    await flush();
-    expect(ext.sent).toContainEqual({ type: 'pick-roots', rootSet: 'local' });
+  describe('bookmark set', () => {
+    const radiosOf = (root) => findAll(section(root, 'roots-h'), (el) => el.getAttribute('type') === 'radio');
+    const pick = (radios, i) => {
+      radios.forEach((r, j) => { r.checked = i === j; });
+      radios[i].dispatchEvent(makeEvent('change'));
+    };
+
+    it('switches a synced device only after confirmation', async () => {
+      store.settings = configured({ rootSet: 'account' });
+      const root = await render();
+      const radios = radiosOf(root);
+      expect(radios.map((r) => [r.value, r.checked])).toEqual([['local', false], ['account', true]]);
+      pick(radios, 0);
+      await flush();
+      expect(ext.sentTypes()).not.toContain('pick-roots');
+      button(root, 'Yes, switch').click();
+      await flush();
+      expect(ext.sent).toContainEqual({ type: 'pick-roots', rootSet: 'local' });
+    });
+
+    it('goes back to the stored set and sends nothing when cancelled', async () => {
+      const root = await render();
+      const radios = radiosOf(root);
+      for (const cancel of [
+        () => button(root, 'Cancel').click(),
+        () => panelOf(root, 'Yes, switch').dispatchEvent(keydown('Escape')),
+      ]) {
+        pick(radios, 1);
+        cancel();
+        expect(radios.map((r) => r.checked)).toEqual([true, false]);
+        expect(root.ownerDocument.activeElement).toBe(radios[0]);
+        expect(hasButton(root, 'Yes, switch')).toBe(false);
+      }
+      await flush();
+      expect(ext.sentTypes()).not.toContain('pick-roots');
+    });
+
+    it('applies at once before the first sync', async () => {
+      const root = await render({ status: statusReply({ started: false, encrypted: null, last: null, lastV: 0 }) });
+      pick(radiosOf(root), 1);
+      await flush();
+      expect(ext.sent).toContainEqual({ type: 'pick-roots', rootSet: 'account' });
+    });
+
+    it('is not offered in Firefox, which has one set', async () => {
+      let root = await render();
+      const fieldset = () => findAll(section(root, 'roots-h'), (el) => el.tagName === 'FIELDSET')[0];
+      expect(isShown(fieldset())).toBe(true);
+      root = await render({}, { firefox: true });
+      expect(isShown(fieldset())).toBe(false);
+      expect(section(root, 'roots-h').textContent).toContain('Do not let Chrome Sync or Firefox Sync');
+    });
   });
 
   describe('devices', () => {
@@ -518,9 +689,10 @@ describe('renderOptions', () => {
       const root = await render({ 'list-devices': { self: 'dev-a', devices } });
       const list = section(root, 'dev-h');
       const items = findAll(list, (el) => el.tagName === 'LI');
-      expect(items[0].textContent).toContain('laptop (chrome, this device): last commit v7');
-      expect(items[1].textContent).toContain('<b>desktop</b> (firefox): no commits yet');
+      expect(items[0].textContent).toMatch(/^laptop This deviceChrome\. Last change sent .*2023/);
+      expect(items[1].textContent).toContain('<b>desktop</b>Firefox. No changes sent yet.');
       expect(hasButton(items[0], 'Forget')).toBe(false);
+      expect(button(items[1], 'Forget').getAttribute('aria-label')).toBe('Forget <b>desktop</b>');
       await confirm(items[1], 'Forget', 'Yes, forget it');
       expect(ext.sent).toContainEqual({ type: 'forget-device', deviceId: 'dev-b' });
       expect(ext.sentTypes().filter((t) => t === 'list-devices')).toHaveLength(2);
@@ -600,6 +772,249 @@ describe('renderOptions', () => {
     await confirm(backup, 'Replace remote with local', 'Yes, replace remote');
     expect(ext.sentTypes()).toContain('replace-remote');
     expect(ext.sentTypes()).not.toContain('replace-local');
+  });
+
+  describe('running actions', () => {
+    // A `sync-now` that ends when the test says so.
+    function held() {
+      let finish;
+      const done = new Promise((resolve) => { finish = () => resolve({ status: 'idle', commands: 1 }); });
+      return { 'handler': () => done, finish: () => finish() };
+    }
+
+    it('disables what starts a run and keeps the last outcome text until the new one', async () => {
+      const run = held();
+      const root = await render({ 'status': statusReply({ encrypted: true }), 'sync-now': run.handler });
+      button(root, 'Unlock').click();
+      input(root, 'passphrase').value = 'correct horse';
+      button(root, 'Unlock').click();
+      await flush();
+      const outcome = noticeText(root);
+      expect(outcome).not.toBe('');
+      const sync = button(root, 'Sync now');
+      sync.focus();
+      sync.click();
+      await flush();
+      expect(messageState(root)).toBe('busy');
+      expect(progressText(root)).toBe('Syncing…');
+      expect([noticeText(root), alertText(root)]).toEqual([outcome, '']);
+      expect(section(root, 'status-h').getAttribute('aria-busy')).toBe('true');
+      for (const label of ['Sync now', 'Unlock', 'Save', 'Turn encryption off', 'Replace local with remote']) {
+        expect(button(root, label).disabled, label).toBe(true);
+      }
+      for (const label of ['Refresh', 'Refresh devices', 'Download backup']) expect(button(root, label).disabled, label).toBe(false);
+      root.ownerDocument.activeElement = root.ownerDocument.body;
+      run.finish();
+      await flush();
+      expect(messageState(root)).toBe('done');
+      expect(progressText(root)).toBe('');
+      expect(noticeText(root)).toBe('Sync finished.');
+      expect(button(root, 'Save').disabled).toBe(false);
+      expect(focusOf(root)).toBe(sync);
+    });
+
+    it('keeps the running message when another control reports an outcome', async () => {
+      const run = held();
+      const root = await render({ 'sync-now': run.handler, 'backup': { error: 'Could not read bookmarks.' } });
+      button(root, 'Sync now').click();
+      await flush();
+      button(root, 'Download backup').click();
+      await flush();
+      expect([messageState(root), progressText(root)]).toEqual(['busy', 'Syncing…']);
+      expect(alertText(root)).toBe('Could not read bookmarks.');
+      expect(regionOf(root, 'alert').hasAttribute('data-superseded')).toBe(false);
+      expect(button(root, 'Sync now').disabled).toBe(true);
+      run.finish();
+      await flush();
+      expect([messageState(root), progressText(root), noticeText(root), alertText(root)]).toEqual(['done', '', 'Sync finished.', '']);
+    });
+
+    it('hides an earlier outcome from everyone once a newer message shows', async () => {
+      const root = await render({ backup: { error: 'Could not read bookmarks.' } });
+      button(root, 'Download backup').click();
+      await flush();
+      const box = regionOf(root, 'alert');
+      button(root, 'Refresh').click();
+      await flush();
+      expect(box.hasAttribute('data-superseded')).toBe(true);
+      expect(box.children[0].getAttribute('aria-hidden')).toBe('true');
+      button(root, 'Download backup').click();
+      await flush();
+      expect(box.hasAttribute('data-superseded')).toBe(false);
+      expect(box.children[0].hasAttribute('aria-hidden')).toBe(false);
+    });
+
+    it('moves the focus to the Status heading when the control is gone', async () => {
+      let merged = false;
+      const root = await render({
+        status: () => statusReply(merged ? {} : { last: { status: 'stopped', stop: 'replaced', commands: 1 } }),
+        rejoin: () => {
+          merged = true;
+          return { status: 'pulled', commands: 3 };
+        },
+      });
+      await confirm(root, 'Merge with the new profile', 'Yes, merge');
+      expect(focusOf(root)).toBe(byId(root, 'status-h'));
+    });
+
+    it('answers Refresh without counting as an outcome, and can be dismissed', async () => {
+      const root = await render();
+      const refresh = button(root, 'Refresh');
+      refresh.focus();
+      refresh.click();
+      await flush();
+      expect(progressText(root)).toBe('Status updated.');
+      expect([noticeText(root), alertText(root)]).toEqual(['', '']);
+      button(root, 'Dismiss').focus();
+      button(root, 'Dismiss').click();
+      expect(messageState(root)).toBe('empty');
+      expect(hasButton(root, 'Dismiss')).toBe(false);
+      expect(focusOf(root)).toBe(refresh);
+    });
+  });
+
+  describe('confirmations', () => {
+    it('describes both buttons, and Escape cancels', async () => {
+      const root = await render();
+      const backup = section(root, 'backup-h');
+      button(backup, 'Replace local with remote').click();
+      const [yes, cancel] = [button(backup, 'Yes, replace local'), button(backup, 'Cancel')];
+      expect(focusOf(root)).toBe(cancel);
+      const warning = byId(root, cancel.getAttribute('aria-describedby'));
+      expect(warning.textContent).toContain('will become the same as the server copy');
+      expect(yes.getAttribute('aria-describedby')).toBe(cancel.getAttribute('aria-describedby'));
+      const panel = panelOf(root, 'Yes, replace local');
+      expect([panel.getAttribute('role'), panel.getAttribute('aria-label')]).toEqual(['group', 'Replace local with remote']);
+      panel.dispatchEvent(keydown('Escape'));
+      expect(hasButton(backup, 'Yes, replace local')).toBe(false);
+      expect(focusOf(root)).toBe(button(backup, 'Replace local with remote'));
+      expect(ext.sentTypes()).not.toContain('replace-local');
+    });
+
+    it('stays open when a refresh finds the same status and devices', async () => {
+      const devices = { 'dev-b': { name: 'desktop', kind: 'firefox', lastCommit: null } };
+      const root = await render({
+        'status': () => statusReply({ last: { status: 'stopped', stop: 'epoch-confirm', commands: 1 } }),
+        'list-devices': () => ({ self: 'dev-a', devices }),
+      });
+      button(root, 'Accept the weaker encryption').click();
+      button(root, 'Forget').click();
+      button(root, 'Refresh').click();
+      button(root, 'Refresh devices').click();
+      await flush();
+      expect(hasButton(root, 'Yes, accept it')).toBe(true);
+      expect(hasButton(root, 'Yes, forget it')).toBe(true);
+    });
+
+    it('stays open when the device list fails late', async () => {
+      let fail;
+      const root = await render({
+        'status': () => statusReply({ needsConfirm: [{ gid: 'A', t: 'b', n: 'x', count: 1, side: 'local' }], last: { status: 'stopped', stop: 'needs-confirm', commands: 1 } }),
+        'list-devices': () => (fail ? new Promise((_resolve, reject) => { fail = reject; }) : { self: 'dev-a', devices: {} }),
+      });
+      fail = () => {};
+      button(root, 'Refresh devices').click();
+      await flush();
+      button(root, 'Approve these deletions').click();
+      const cancel = focusOf(root);
+      fail(new Error('Network is down.'));
+      await flush();
+      expect(section(root, 'dev-h').textContent).toContain('Could not load devices: Network is down.');
+      expect(hasButton(root, 'Yes, delete them')).toBe(true);
+      expect([cancel.textContent, cancel.isConnected, focusOf(root) === cancel]).toEqual(['Cancel', true, true]);
+    });
+
+    it('asks again when the passphrase changes what a re-seed would store', async () => {
+      const root = await render({ status: statusReply({ last: { status: 'stopped', stop: 'flushed', commands: 1 } }) });
+      input(root, 'passphrase').value = 'correct horse';
+      button(root, 'Re-seed the server from this device').click();
+      const warning = () => byId(root, button(root, 'Yes, re-seed').getAttribute('aria-describedby')).textContent;
+      expect(warning()).toContain('will be encrypted');
+      input(root, 'passphrase').value = '';
+      button(root, 'Yes, re-seed').click();
+      await flush();
+      expect(ext.sentTypes()).not.toContain('epoch-change');
+      expect(warning()).toContain('stored in plain text');
+      expect(focusOf(root)).toBe(button(root, 'Cancel'));
+      button(root, 'Yes, re-seed').click();
+      await flush();
+      expect(ext.sent).toContainEqual({ type: 'epoch-change', enc: 'none', reseed: true });
+    });
+  });
+
+  it('shows the passphrase on request and hides it after use', async () => {
+    const root = await render();
+    const [field, toggle] = [input(root, 'passphrase'), button(root, 'Show passphrase')];
+    toggle.click();
+    expect([field.getAttribute('type'), toggle.getAttribute('aria-pressed')]).toEqual(['text', 'true']);
+    toggle.click();
+    expect([field.getAttribute('type'), toggle.getAttribute('aria-pressed')]).toEqual(['password', 'false']);
+    toggle.click();
+    field.value = 'correct horse';
+    button(root, 'Unlock').click();
+    await flush();
+    expect([field.value, field.getAttribute('type'), toggle.getAttribute('aria-pressed')]).toEqual(['', 'password', 'false']);
+  });
+
+  it('shows only the setup sections until the connection is saved, then goes to Status', async () => {
+    store.settings = configured({ endpoint: '', token: '' });
+    let saved = false;
+    const root = await render({
+      'status': () => statusReply({ configured: saved, started: false, encrypted: null, last: null, lastV: 0 }),
+      'settings-changed': () => {
+        saved = true;
+        return { ok: true };
+      },
+    });
+    const shown = () => ['status-h', 'enc-h', 'dev-h', 'backup-h', 'conf-h', 'acl-h', 'conn-h', 'roots-h', 'help-h']
+      .filter((id) => isShown(section(root, id)));
+    const commands = findAll(root, (el) => el.tagName === 'DETAILS')[0];
+    expect(shown()).toEqual(['status-h', 'acl-h', 'conn-h', 'help-h']);
+    expect(hasButton(root, 'Sync now')).toBe(false);
+    expect(commands.open).toBe(true);
+    type(input(root, 'endpoint'), 'https://new-db.upstash.io');
+    type(input(root, 'token'), TOKEN);
+    button(root, 'Save').focus();
+    findAll(root, (el) => el.tagName === 'FORM')[0].dispatchEvent(makeEvent('submit'));
+    await flush();
+    expect(shown()).toHaveLength(9);
+    expect(commands.open).toBe(false);
+    expect(noticeText(root)).toBe('Saved.');
+    expect(focusOf(root)).toBe(byId(root, 'status-h'));
+    expect(section(root, 'status-h').textContent).toContain('Sync now stores your bookmarks in plain text.');
+  });
+
+  it('copies the ACL commands, or says how to copy them by hand', async () => {
+    const root = await render();
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    button(root, 'Copy commands').click();
+    expect(writeText).toHaveBeenCalledWith(aclCommands('bookmarks:').join('\n'));
+    await flush();
+    expect(noticeText(root)).toBe('Commands copied.');
+    writeText.mockRejectedValue(new Error('denied'));
+    button(root, 'Copy commands').click();
+    await flush();
+    expect(alertText(root)).toBe('Could not copy. Select the commands and copy them.');
+    type(input(root, 'prefix'), 'bad prefix');
+    expect(hasButton(root, 'Copy commands')).toBe(false);
+  });
+
+  it.each([
+    ['ok', {}, ['Sync now']],
+    ['not set up', { configured: false, last: null }, ['Save']],
+    ['before the first sync', { last: null, started: false, encrypted: null }, ['Enter passphrase', 'Unlock']],
+    ['auth', { last: { status: 'stopped', stop: 'auth', commands: 1 } }, ['Check the token', 'Save']],
+    ['noperm', { last: { status: 'stopped', stop: 'noperm', commands: 1 } }, ['Show the commands']],
+    ['flushed', { last: { status: 'stopped', stop: 'flushed', commands: 1 } }, ['Check the connection']],
+    ['replaced', { last: { status: 'stopped', stop: 'replaced', commands: 1 } }, ['Merge with the new profile']],
+    ['no-access', { last: { status: 'stopped', stop: 'no-access', commands: 1 } }, ['Allow access again']],
+    ['epoch-confirm', { last: { status: 'stopped', stop: 'epoch-confirm', commands: 1 } }, []],
+    ['backoff', { last: { status: 'stopped', stop: 'backoff', commands: 1 } }, []],
+  ])('fills only the next step: %s', async (_name, overrides, expected) => {
+    const root = await render({ status: statusReply(overrides) });
+    const filled = findAll(root, (el) => el.tagName === 'BUTTON' && el.getAttribute('class') === 'primary' && isShown(el));
+    expect(filled.map((el) => el.textContent)).toEqual(expected);
   });
 
   it('has no side effects on import outside the options page', async () => {

@@ -23,13 +23,16 @@ To use your own server instead, see
 ## 3. Create a limited user
 
 Do not give the extension the database's main token. Run the three commands in
-[Access control](access-control.md#upstash) in the database's CLI. The last one
-returns the REST token that you need next.
+[Access control](access-control.md#upstash) in the database's CLI. The
+extension's options page shows them for your prefix under **Access control**,
+with a button to copy them. The last one returns the REST token that you need
+next.
 
 ## 4. Connect
 
 1. Open the extension's options.
-2. Paste the REST URL and the REST token, and give the device a name.
+2. Under **Connection**, paste the REST URL and the REST token, and give the
+   device a name.
 3. Keep the prefix `bookmarks:`, or use the one you chose in step 3. It must be
    the same on every device that shares these bookmarks.
 4. Press **Save**, and allow access to that address when the browser asks.
@@ -39,9 +42,13 @@ returns the REST token that you need next.
 Nothing syncs until you choose one of these:
 
 - **Encrypted:** enter a passphrase under **Encryption** and press **Unlock**.
-  Nobody can recover a lost passphrase.
+  Nobody can recover a lost passphrase. Use **Show passphrase** to check it, and
+  write it down.
 - **Not encrypted:** press **Sync now**. Anyone with access to the database can
   read the bookmarks.
+
+If the first sync fails, it is not retried by itself: fix what **Status** says,
+then choose again.
 
 ## 6. Add your other devices
 

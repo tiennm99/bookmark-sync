@@ -407,8 +407,8 @@ describe('UI to background contract', () => {
     await flush();
     const section = findAll(root, (el) => el.tagName === 'SECTION' && el.getAttribute('aria-labelledby') === 'dev-h')[0];
     const items = findAll(section, (el) => el.tagName === 'LI').map((li) => li.textContent);
-    expect(items.some((t) => t.includes('laptop (chrome, this device)'))).toBe(true);
-    expect(items.some((t) => t.includes('desktop (firefox)') && !t.includes('this device'))).toBe(true);
+    expect(items.some((t) => t.startsWith('laptop This deviceChrome.'))).toBe(true);
+    expect(items.some((t) => t.startsWith('desktopFirefox.'))).toBe(true);
 
     const otherItem = findAll(section, (el) => el.tagName === 'LI' && el.textContent.includes('desktop'))[0];
     button(otherItem, 'Forget').click();
@@ -451,7 +451,7 @@ describe('UI to background contract', () => {
     button(root, 'Sync now').click();
     await flush();
     expect(world.upstash.type(`${P}snap:1`)).toBe('string');
-    expect(findAll(root, (el) => el.getAttribute('class') === 'status-text')[0].textContent).toBe('Pushed changes.');
+    expect(findAll(root, (el) => el.getAttribute('class') === 'status-text')[0].textContent).toBe('Up to date. Changes from this device were sent.');
 
     // A local edit through the real listeners: dirty, a debounce alarm, then a push another device pulls.
     await browser.api.create({ parentId: '1', title: 'second', url: 'https://second.example/' });

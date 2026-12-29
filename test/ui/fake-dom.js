@@ -1,6 +1,6 @@
 // A minimal DOM for the UI tests: the project has no jsdom or happy-dom, and
-// the UI code only uses createElement, attributes, a few properties, append,
-// replaceChildren, textContent and events.
+// the UI code only uses createElement(NS), attributes, a few properties, append,
+// replaceChildren, querySelectorAll('[attr]'), textContent, focus and events.
 
 class FakeNode {
   constructor(doc) {
@@ -106,6 +106,24 @@ export class FakeElement extends FakeNode {
 
   focus() {
     this.focused = true;
+    this.ownerDocument.activeElement = this;
+  }
+
+  get isConnected() {
+    let top = this;
+    while (top.parentNode) top = top.parentNode;
+    return top === this.ownerDocument.body;
+  }
+
+  checkVisibility() {
+    return this.isConnected && isShown(this);
+  }
+
+  // Attribute selectors only, such as `[data-run]`.
+  querySelectorAll(selector) {
+    const name = /^\[([a-z-]+)\]$/.exec(selector)?.[1];
+    if (!name) throw new Error(`unsupported selector: ${selector}`);
+    return findAll(this, (el) => el !== this && el.hasAttribute(name));
   }
 }
 
@@ -127,14 +145,20 @@ export function makeEvent(type) {
 export function createDocument() {
   const doc = {
     createElement: (tag) => new FakeElement(doc, tag),
+    createElementNS: (_ns, tag) => new FakeElement(doc, tag),
     createTextNode: (text) => new FakeText(doc, text),
   };
+  doc.body = new FakeElement(doc, 'body');
+  doc.activeElement = doc.body;
   return doc;
 }
 
-// A fresh root element, as `renderOptions`/`renderPopup` receive it.
+// A fresh root element in the document, as `renderOptions`/`renderPopup` receive it.
 export function createRoot() {
-  return createDocument().createElement('main');
+  const doc = createDocument();
+  const root = doc.createElement('main');
+  doc.body.append(root);
+  return root;
 }
 
 export function* walk(node) {

@@ -2,7 +2,7 @@
 // handlers, permissions, openOptionsPage and an in-memory storage.local.
 import { vi } from 'vitest';
 
-export function createFakeExt({ handlers = {}, grant = true } = {}) {
+export function createFakeExt({ handlers = {}, grant = true, firefox = false } = {}) {
   const sent = [];
   const data = {};
   const api = {
@@ -16,6 +16,7 @@ export function createFakeExt({ handlers = {}, grant = true } = {}) {
         return typeof handler === 'function' ? handler(message) : handler;
       }),
       openOptionsPage: vi.fn(async () => {}),
+      ...(firefox ? { getBrowserInfo: async () => ({ name: 'Firefox' }) } : {}),
     },
     permissions: {
       request: vi.fn(async () => grant),

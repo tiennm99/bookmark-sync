@@ -1,9 +1,11 @@
 /* Popup-only styles, on top of options.css. */
-body {
-  margin: 0.75rem;
-  min-width: 18rem;
-  max-width: 24rem;
-}
+body { min-width: 18rem; max-width: 24rem; }
+main { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.75rem; }
 
-p { margin: 0.3rem 0; }
-#error:empty, #review:empty { display: none; }
+h1 { font-size: 1.125rem; }
+.banner-text { flex: 1; min-width: 0; }
+#state { font-weight: 600; }
+/* Empty messages take no space but stay registered as live regions. */
+#error:not(:empty), #review:not(:empty) { margin-top: 0.25rem; }
+#last { color: var(--muted); font-size: 0.8125rem; }
+#last:empty { display: none; }

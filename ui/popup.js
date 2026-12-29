@@ -6,37 +6,13 @@
  * @module ui/popup
  */
 
-/** @import { UiMessage, StatusReply } from '../src/ext/background.js' */
+import {
+  RESULT_TEXT, builder, choosesFirstSync, clockText, countRemovals, errorText, extApi, icon, inBackoff, itemsText,
+  pageHeader, restoreFocus, send, stopLead, stopText, stopTone, toneIcon,
+} from './shared.js';
 
-/**
- * The extension API of the current browser.
- * @returns {typeof chrome}
- */
-function extApi() {
-  return globalThis.browser ?? globalThis.chrome;
-}
-
-/**
- * Sends a message to the background and unwraps the reply.
- * @param {typeof chrome} api
- * @param {UiMessage} message
- * @returns {Promise<unknown>} The reply.
- */
-async function send(api, message) {
-  const reply = await api.runtime.sendMessage(message);
-  if (reply === undefined || reply === null) throw new Error('The background did not answer. Reload the extension.');
-  if (typeof reply === 'object' && typeof reply.error === 'string') throw new Error(reply.error);
-  return reply;
-}
-
-/**
- * Error text of any thrown value.
- * @param {unknown} error
- * @returns {string}
- */
-function errorText(error) {
-  return error instanceof Error ? error.message : String(error);
-}
+/** @import { StatusReply } from '../src/ext/background.js' */
+/** @import { Tone } from './shared.js' */
 
 /**
  * Renders the popup into `root`.
@@ -46,58 +22,109 @@ function errorText(error) {
 export async function renderPopup(root) {
   const api = extApi();
   const doc = root.ownerDocument;
-  /**
-   * @param {string} tag
-   * @param {Record<string, string>} [attrs]
-   * @param {string} [text]
-   * @returns {HTMLElement & HTMLButtonElement}
-   */
-  const el = (tag, attrs = {}, text) => {
-    const node = doc.createElement(tag);
-    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
-    if (text !== undefined) node.textContent = text;
-    return node;
-  };
+  const h = builder(doc);
 
-  const state = el('p', { 'id': 'state', 'role': 'status', 'aria-live': 'polite' });
-  const last = el('p', { id: 'last' });
-  const error = el('p', { id: 'error', role: 'alert', class: 'error' });
-  const review = el('p', { id: 'review', class: 'warning' });
-  const syncNow = el('button', { type: 'button' }, 'Sync now');
-  const options = el('button', { type: 'button' }, 'Options');
-  const reviewButton = el('button', { type: 'button' }, 'Review in options');
+  const bannerIcon = h('span', { class: 'banner-icon' });
+  const state = h('p', { id: 'state', role: 'status' });
+  const error = h('p', { id: 'error', role: 'alert' });
+  const review = h('p', { id: 'review', role: 'status' });
+  const banner = h('div', { 'class': 'banner', 'data-tone': 'neutral' }, bannerIcon, h('div', { class: 'banner-text' }, state, error, review));
+  const last = h('p', { id: 'last' });
 
   const openOptions = () => void api.runtime.openOptionsPage();
-  options.addEventListener('click', openOptions);
-  reviewButton.addEventListener('click', openOptions);
+  const syncNow = h('button', { type: 'button', text: 'Sync now', onclick: onSync });
+  const options = h('button', { type: 'button', text: 'Options', onclick: openOptions });
+  const reviewButton = h('button', { type: 'button', text: 'Review in options', hidden: true, onclick: openOptions });
 
-  let configured = false;
+  let configured = true;
+
+  /**
+   * @param {Tone} tone
+   * @param {boolean} [paused]
+   */
+  function setTone(tone, paused = false) {
+    banner.setAttribute('data-tone', tone);
+    bannerIcon.replaceChildren(icon(doc, toneIcon(tone, paused)));
+  }
+
+  /**
+   * Fills the button of the next step; the others are outlined.
+   * @param {HTMLElement | null} primary
+   */
+  function fill(primary) {
+    for (const el of [syncNow, options, reviewButton]) {
+      if (el === primary) el.setAttribute('class', 'primary');
+      else el.removeAttribute('class');
+    }
+  }
 
   /** @param {StatusReply} s */
   function draw(s) {
+    const r = s.last;
+    const stop = r?.status === 'stopped' ? r.stop : undefined;
+    const held = s.configured ? s.needsConfirm ?? [] : [];
     configured = s.configured;
     error.textContent = '';
-    review.replaceChildren();
+    review.textContent = '';
     syncNow.disabled = !s.configured;
+    // Both buttons open the same page, so only one of them shows.
+    options.hidden = held.length > 0;
+    reviewButton.hidden = held.length === 0;
+
     if (!s.configured) {
+      setTone('neutral');
       state.textContent = 'Not set up yet.';
       last.textContent = 'Open the options to connect a database.';
+      fill(options);
       return;
     }
-    const r = s.last;
-    if (!r) state.textContent = 'Waiting for the first sync.';
-    else if (r.status === 'stopped') state.textContent = 'Sync stopped.';
-    else state.textContent = { idle: 'Up to date.', pulled: 'Pulled changes.', pushed: 'Pushed changes.' }[r.status] ?? r.status;
-    if (!r && s.started === false) last.textContent = 'Sync now stores your bookmarks in plain text; to encrypt them, open the options first.';
-    else last.textContent = s.lastV > 0 ? `Last sync: version ${s.lastV}` : 'Not synced yet.';
-    if (r?.status === 'stopped') error.textContent = r.message || `Stopped (${r.stop}). Open the options for details.`;
-    if (s.backoffUntil && s.backoffUntil > Date.now()) {
-      const until = `Paused after errors until ${new Date(s.backoffUntil).toLocaleTimeString()}.`;
-      error.textContent = error.textContent ? `${error.textContent} ${until}` : until;
+    if (choosesFirstSync(s)) {
+      last.textContent = 'Sync now stores your bookmarks in plain text; to encrypt them, open the options first.';
+    } else if (s.lastV > 0) {
+      const encryption = s.encrypted === null ? '' : s.encrypted ? ' Encrypted.' : ' Not encrypted.';
+      last.textContent = `Synced version ${s.lastV}.${encryption}`;
+    } else {
+      last.textContent = 'Not synced yet.';
     }
-    if (s.needsConfirm?.length) {
-      review.append(`${s.needsConfirm.length} deletion(s) wait for your review. `, reviewButton);
+    const waiting = inBackoff(s);
+    // Held deletions outlast a later stop for another reason, which is shown as well.
+    const otherStop = r?.status === 'stopped' && stop !== 'needs-confirm';
+    if (held.length) {
+      review.textContent = `${otherStop ? 'An earlier sync' : 'This'} would delete ${itemsText(countRemovals(held).total)}. Nothing is deleted until you decide.`;
     }
+    if (held.length && !otherStop) {
+      setTone('warning', true);
+      state.textContent = 'Sync paused.';
+      fill(reviewButton);
+    } else if (!r) {
+      setTone('neutral');
+      state.textContent = 'Waiting for the first sync.';
+      fill(s.started ? syncNow : options);
+    } else if (r.status === 'stopped') {
+      const lead = stopLead(stop, s.started);
+      setTone(stopTone(stop), lead === 'Sync paused');
+      state.textContent = `${lead}.`;
+      error.textContent = stop ? stopText(stop, s.started) : r.message || 'Open the options for details.';
+      if (held.length) fill(reviewButton);
+      else if (!s.started) fill(options);
+      else if (stop === 'backoff') fill(null);
+      else fill(!stop || stop === 'rekey-conflict' ? syncNow : options);
+    } else {
+      setTone(waiting ? 'warning' : 'ok');
+      state.textContent = RESULT_TEXT[r.status] ?? r.status;
+      fill(waiting ? null : syncNow);
+    }
+    if (waiting) {
+      error.textContent = `${error.textContent} Sync tries again at ${clockText(/** @type {number} */ (s.backoffUntil))}.`.trim();
+    }
+  }
+
+  /**
+   * @param {string} text
+   */
+  function showError(text) {
+    setTone('error');
+    error.textContent = text;
   }
 
   /** Re-reads the status. */
@@ -106,27 +133,33 @@ export async function renderPopup(root) {
       draw(/** @type {StatusReply} */ (await send(api, { type: 'status' })));
     } catch (e) {
       state.textContent = 'Status unavailable.';
-      error.textContent = errorText(e);
+      showError(errorText(e));
+      fill(null);
     }
   }
 
-  syncNow.addEventListener('click', () => {
+  /** Runs a sync and shows the state it leaves. */
+  async function onSync() {
+    const origin = /** @type {HTMLElement | null} */ (doc.activeElement);
     syncNow.disabled = true;
+    setTone('neutral');
     state.textContent = 'Syncing…';
     error.textContent = '';
-    void send(api, { type: 'sync-now' })
-      .then(refresh, async (e) => {
-        await refresh();
-        error.textContent = errorText(e);
-      })
-      .finally(() => {
-        syncNow.disabled = !configured;
-      });
-  });
+    review.textContent = '';
+    try {
+      await send(api, { type: 'sync-now' });
+      await refresh();
+    } catch (e) {
+      await refresh();
+      showError(errorText(e));
+    }
+    syncNow.disabled = !configured;
+    restoreFocus(origin, reviewButton.hidden ? options : reviewButton);
+  }
 
-  const actions = el('div', { class: 'actions' });
-  actions.append(syncNow, ' ', options);
-  root.replaceChildren(el('h1', {}, 'bookmark-sync'), state, last, error, review, actions);
+  setTone('neutral');
+  state.textContent = 'Reading the status…';
+  root.replaceChildren(pageHeader(h, '20'), banner, last, h('div', { class: 'actions' }, syncNow, options, reviewButton));
   await refresh();
 }
 

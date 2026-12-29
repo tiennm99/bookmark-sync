@@ -29,10 +29,9 @@ the live test (`npm run test:live`, see [development.md](development.md#tests-ag
 
 ## Encryption
 
-- **"Re-encrypt from here" is refused.** When another device turned encryption
-  off, the options page offers to accept that or to re-encrypt from this
-  device, but the second is refused. Accept the change first, then encrypt
-  again.
+- **Encrypting again takes two steps.** When another device turned encryption
+  off, accept the change first, then encrypt again. Encrypting before that is
+  refused, so the options page does not offer it.
 - **The offer to delete old copies.** After encryption is turned on, the page
   offers to delete the older plain-text copies. "Replace remote with local"
   makes that offer disappear while the copies are still on the server, so

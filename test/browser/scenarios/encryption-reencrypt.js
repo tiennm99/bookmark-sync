@@ -1,6 +1,6 @@
 /*
- * The page of a device that meets removed encryption says "Confirm the change below, or re-encrypt
- * from here." This follows the second half of that sentence, without accepting the change first.
+ * The page of a device that meets removed encryption says that the change can be accepted and the
+ * profile encrypted again afterwards. This follows both steps.
  */
 import assert from 'node:assert/strict';
 import { NEW_PASS, OLD_PASS, assertSealed, assertStopped, dump, page, sync } from './encryption-lib.js';
@@ -17,11 +17,13 @@ export default async function reencrypt(h) {
     await h.assertSameTree(a, b);
     assert.match((await a.turnEncryptionOff()).message, /^Encryption turned off\./);
     const stopped = await b.syncNow();
-    assertStopped(stopped, 'epoch-confirm', /or re-encrypt from here/);
+    assertStopped(stopped, 'epoch-confirm', /you can encrypt again afterwards/);
     h.evidence('what the page says', stopped.message);
   });
 
-  await h.step('re-encrypting from the stopped device works as its page says', async () => {
+  await h.step('accepting the change and encrypting again works as the page says', async () => {
+    const accepted = await b.press('Accept the weaker encryption', { confirm: 'Yes, accept it' });
+    assert.equal(accepted.message, 'Encryption change accepted.');
     const reply = await b.encrypt(NEW_PASS);
     h.evidence('outcome', [reply.message, reply.status.last]);
     assert.match(reply.message, /^Encryption updated\./);

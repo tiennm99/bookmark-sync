@@ -188,6 +188,8 @@ export class Device {
       const visible = await page.evaluate(() => [...document.querySelectorAll('button')].filter((b) => b.checkVisibility()).map((b) => b.textContent));
       throw new Error(`${this.name}: no visible button "${label}"; there are: ${[...new Set(visible)].join(' | ')}`);
     }
+    // The page's message bar sticks to the top; a button under it would lose the click.
+    await button.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await button.click();
   }
 
@@ -243,7 +245,7 @@ export class Device {
       const all = (sel) => [...document.querySelectorAll(sel)].filter((el) => el.checkVisibility()).map((el) => el.textContent.trim());
       return {
         notice: text('.notice'),
-        alert: text('main > [role=alert]'),
+        alert: text('main [role=alert]'),
         statusText: text('.status-text'),
         statusDetail: all('.status-detail li'),
         statusActions: all('section[aria-labelledby=status-h] button, section[aria-labelledby=status-h] a'),
