@@ -15,7 +15,7 @@ unreadable to the database.
    - Chrome and other Chromium-based browsers:
      [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
    - Firefox 140 or later:
-     [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync1/)
+     [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-for-redis/)
 
    To build it from source instead, see
    [docs/development.md](docs/development.md#load-the-unpacked-extension).

@@ -6,7 +6,7 @@ you own. There is no account with us and no server of ours.
 
 **Install it** from the
 [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
-or [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync1/),
+or [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-for-redis/),
 then **[set it up](setup.md)** in a few minutes.
 
 ## What it does
