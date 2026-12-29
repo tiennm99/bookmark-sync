@@ -27,6 +27,7 @@ npm ci
 | `npm run build:chrome` | Builds `dist/chrome` only. |
 | `npm run build:firefox` | Builds `dist/firefox` only. |
 | `npm run lint:firefox` | Builds Firefox, then runs `web-ext lint` on it. |
+| `npm run package` | Builds both and zips them for the stores, into `dist/`. |
 
 `npm run lint:firefox` reports one expected warning: Firefox for Android does
 not support `data_collection_permissions`. The extension is desktop-only,
@@ -67,6 +68,7 @@ console: **Inspect views: service worker** on Chrome, **Inspect** on Firefox.
 | `src/ext/` | The extension: root mapping, local tree, matching, apply, storage, engine and background listeners. |
 | `ui/` | Options page and popup. |
 | `scripts/build.js` | Writes `dist/<browser>` with a per-browser manifest. |
+| `scripts/publish-chrome.js` | Uploads a zip to the Chrome Web Store and submits it for review. |
 | `test/` | Vitest tests, with fake Upstash and fake bookmarks APIs in `test/fakes/`. |
 | `docs/` | User and format documentation. |
 
@@ -113,3 +115,31 @@ at the end. These fail on purpose, because they show a bug listed in
 
 GitHub Actions runs `npm ci`, `npm run lint`, `npm test` and `npm run build`
 on every push and pull request to `main`.
+
+## Releasing
+
+On an up-to-date `main` with a clean working tree:
+
+```sh
+npm version patch -m "chore(release): %s"   # or minor, or major
+git push --follow-tags
+```
+
+`npm version` sets the version in `package.json` and `package-lock.json`,
+commits, and tags `v<version>`. The tag starts `.github/workflows/release.yml`,
+which checks the tag, runs lint and tests, and packages both builds. Three jobs
+then:
+
+- create the GitHub release with both zips. Its notes are generated; edit them
+  on GitHub to describe the changes.
+- submit the Chrome zip to the Chrome Web Store.
+- submit the Firefox build to Firefox Add-ons.
+
+Each store publishes the version once it passes review. If one job fails, fix
+the cause and use **Re-run failed jobs**: the others are not repeated. A store
+does not accept a version number twice, so a fix in the code needs a new
+version.
+
+The store listings (description, images, privacy answers) are edited in each
+store's dashboard. The credentials are secrets of the `stores` environment,
+which only `v*` tags can use.

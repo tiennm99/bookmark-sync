@@ -20,6 +20,9 @@
     "build:chrome": "node scripts/build.js chrome",
     "build:firefox": "node scripts/build.js firefox",
     "lint:firefox": "node scripts/build.js firefox && web-ext lint --source-dir dist/firefox",
+    "package": "npm run build && npm run package:chrome && npm run package:firefox",
+    "package:chrome": "web-ext build --source-dir dist/chrome --artifacts-dir dist --filename bookmark-sync-{version}-chrome.zip --overwrite-dest",
+    "package:firefox": "web-ext build --source-dir dist/firefox --artifacts-dir dist --filename bookmark-sync-{version}-firefox-unsigned.zip --overwrite-dest",
     "test:live": "vitest run test/live"
   },
   "devDependencies": {

@@ -10,5 +10,4 @@ High-priority tasks only. Candidates are in `BACKLOG.md`.
   - Submit that package with the Chrome Web Store listing's text, images and
     permission reasons. Edge also needs a 300 x 300 logo, and the description
     should name Edge.
-- Add a release workflow that builds the store packages. Keep the extension
-  free, with at most a voluntary donate link.
+- Keep the extension free, with at most a voluntary donate link.
