@@ -1,13 +1,14 @@
 # Your bookmarks, the same in every browser
 
+[![Available in the Chrome Web Store](assets/chrome-web-store.png)](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
+[![Get the add-on for Firefox](assets/firefox-add-ons.svg)](https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/)
+
 bookmark-sync is a free extension for Chrome and Firefox. It keeps your
 bookmarks in sync between browsers and computers through a Redis database that
 you own. There is no account with us and no server of ours.
 
-**Install it** from the
-[Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
-or [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/),
-then **[set it up](setup.md)** in a few minutes.
+**Install it** with one of the buttons above, then **[set it up](setup.md)** in a
+few minutes.
 
 ## What it does
 

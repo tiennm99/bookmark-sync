@@ -1,5 +1,8 @@
 # bookmark-sync
 
+[![Available in the Chrome Web Store](docs/assets/chrome-web-store.png)](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
+[![Get the add-on for Firefox](docs/assets/firefox-add-ons.svg)](https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/)
+
 A Chrome and Firefox extension that syncs your bookmarks between browsers and
 devices through a Redis you bring: an [Upstash](https://upstash.com) database
 over its REST API, or your own Redis or Valkey behind
@@ -10,12 +13,9 @@ unreadable to the database.
 
 ## Quick start
 
-1. **Install** the extension from the store:
-
-   - Chrome and other Chromium-based browsers:
-     [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn)
-   - Firefox 140 or later:
-     [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/)
+1. **Install** the extension with one of the buttons above: the Chrome Web Store
+   for Chrome and other Chromium-based browsers, or Firefox Add-ons for Firefox
+   140 or later.
 
    To build it from source instead, see
    [docs/development.md](docs/development.md#load-the-unpacked-extension).
