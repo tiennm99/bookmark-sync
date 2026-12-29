@@ -8,7 +8,7 @@ The extension also saves its own backup before the first sync.
 - **Chrome and other Chromium-based browsers:** install it from the
   [Chrome Web Store](https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn).
 - **Firefox 140 or later:** install it from
-  [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-for-redis/).
+  [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/).
 
 ## 2. Create a database
 

@@ -46,7 +46,7 @@ function marked(text, kind, name) {
 const prose = (text) => text.replace(/```[\s\S]*?```/g, '')
   .replace(/https:\/\/github\.com\/tiennm99\/bookmark-sync\/[a-z/]*/g, '')
   .replaceAll('https://chromewebstore.google.com/detail/bookmark-sync/clinecgegnpfhlieckjfhmnadpfhaadn', '')
-  .replaceAll('https://addons.mozilla.org/firefox/addon/bookmark-sync-for-redis/', '')
+  .replaceAll('https://addons.mozilla.org/firefox/addon/bookmark-sync-by-tiennm99/', '')
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>');
 
 const STRICT_B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
