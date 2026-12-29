@@ -107,9 +107,8 @@ The token must belong to an ACL user limited to that prefix. Pass `--build`
 after a change to the extension. The scenarios are the files in
 `test/browser/scenarios/`; each uses its own nested prefix and deletes its keys
 at the end. These fail on purpose, because they show a bug listed in
-[known-issues.md](known-issues.md): `encryption-reencrypt`,
-`encryption-offer-lost`, `encryption-stale-count`, `safety-limits` and
-`two-way-insert-during-pull`.
+[known-issues.md](known-issues.md): `encryption-offer-lost`,
+`encryption-stale-count`, `safety-limits` and `two-way-insert-during-pull`.
 
 ## CI
 
